@@ -26,6 +26,7 @@ impl Catalog {
  if self.entries[i].deleted&&action!="restore"{return Err(invalid("restore deleted project first"));}
  match action{
  "open"=>Ok(Some(r.id)),
+ "settings"=>{if r.width==0||r.height==0||r.width>7680||r.height>7680||r.fps==0||r.fps>120{return Err(invalid("invalid composition settings"));}let p=&mut self.entries[i].project;if (p.fps_num!=r.fps||p.fps_den!=1)&&p.tracks.iter().any(|t|!t.clips.is_empty()){return Err(invalid("frame rate changes on populated timelines require retiming"));}p.width=r.width;p.height=r.height;p.fps_num=r.fps;p.fps_den=1;Ok(Some(r.id))},
  "duplicate"=>{let mut e=self.entries[i].clone();e.id=self.allocate()?;e.project.name=format!("{} copy",e.project.name);e.favorite=false;e.archived=false;let id=e.id;self.entries.push(e);Ok(Some(id))},
  "rename"=>{if name.is_empty()||name.chars().count()>120{return Err(invalid("invalid project name"));}self.entries[i].project.name=name.into();Ok(Some(r.id))},
  "favorite"=>{self.entries[i].favorite=!self.entries[i].favorite;Ok(Some(r.id))},
