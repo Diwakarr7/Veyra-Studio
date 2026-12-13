@@ -67,3 +67,14 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeFrame(_env:JNIE
 }
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIEnv,_class:JClass){let _=std::panic::catch_unwind(surface::close);}
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JNIEnv,_class:JClass,path:JString,id:i64,mode:JString,input:JString)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
+  let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
+  let id=u64::try_from(id)?;
+  let added=match mode.as_str(){"import"=>c.import_media(id,serde_json::from_str(&raw)?)?,"remove"=>{c.remove_media(id,&raw)?;0},_=>return Err("unknown media operation".into())};
+  c.save(path)?;Ok(serde_json::json!({"added":added}))
+ })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

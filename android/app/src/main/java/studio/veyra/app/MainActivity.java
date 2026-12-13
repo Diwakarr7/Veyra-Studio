@@ -20,6 +20,10 @@ public final class MainActivity extends Activity {
  private static final java.util.concurrent.ExecutorService GPU_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
  private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
+ private static native String nativeMedia(String path,long id,String mode,String input);
+ private static final int MEDIA_PICK=4201;
+ private static final java.util.concurrent.ExecutorService MEDIA_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private long mediaPickerProject=0;
  private long selectedProject=0; private String filter="All", query="";
  private SharedPreferences prefs;
  private String theme="Midnight",accent="Violet",workspace="Projects";
@@ -29,10 +33,10 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle state){super.onCreate(state);
   try{System.loadLibrary("veyra_android");prefs=getSharedPreferences("appearance",MODE_PRIVATE);
    JSONObject j=new JSONObject(prefs.getString("settings","{}"));theme=j.optString("theme","Midnight");accent=j.optString("accent","Violet");scale=j.optInt("scale",100);compact=j.optBoolean("compact",false);
-   if(state!=null){workspace=state.getString("workspace","Projects");selectedProject=state.getLong("selectedProject");}render();showUpdatedNotice();
+   if(state!=null){workspace=state.getString("workspace","Projects");selectedProject=state.getLong("selectedProject");mediaPickerProject=state.getLong("mediaPickerProject");}render();showUpdatedNotice();
   }catch(Exception|LinkageError e){TextView v=new TextView(this);v.setText("Veyra Studio: startup error");setContentView(v);}
  }
- @Override protected void onSaveInstanceState(Bundle out){out.putString("workspace",workspace);out.putLong("selectedProject",selectedProject);super.onSaveInstanceState(out);}
+ @Override protected void onSaveInstanceState(Bundle out){out.putString("workspace",workspace);out.putLong("selectedProject",selectedProject);out.putLong("mediaPickerProject",mediaPickerProject);super.onSaveInstanceState(out);}
  private void save(){prefs.edit().putString("settings",nativeSettings(theme,accent,scale,compact)).apply();render();}
  private GradientDrawable bg(int c,int radius){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(radius));return g;}
  private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -53,7 +57,7 @@ public final class MainActivity extends Activity {
   for(String n:names){TextView t=action(n,n.equals(workspace),()->{workspace=n;render();});LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(wide?-1:-2,-2);lp.setMargins(dp(3),dp(3),dp(3),dp(3));nav.addView(t,lp);}
   ScrollView scroll=new ScrollView(this);body=column();body.setPadding(dp(12),dp(4),dp(12),dp(8));scroll.addView(body);content.addView(scroll,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
   body.addView(label(workspace,28,colors[2]));
-  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
+  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){if(selectedProject!=0)mediaLibrary();TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
  private void settings(){body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("Trim idle GPU textures",false,()->GPU_EXEC.execute(()->{nativeGpuTrim();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Idle textures released",Toast.LENGTH_SHORT).show();});})));body.addView(action("Release GPU resources",false,()->{GPU_EXEC.execute(()->{nativeGpuRelease();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"GPU context released",Toast.LENGTH_SHORT).show();});});}));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
@@ -208,6 +212,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,android.content.Intent data){
   super.onActivityResult(request,result,data);
+  if(request==MEDIA_PICK){if(result==RESULT_OK&&data!=null)importPickedMedia(data,mediaPickerProject);mediaPickerProject=0;return;}
   if((request!=BACKUP_EXPORT&&request!=BACKUP_IMPORT)||result!=RESULT_OK||data==null||data.getData()==null)return;
   android.net.Uri uri=data.getData();
   if(request==BACKUP_IMPORT){new android.app.AlertDialog.Builder(this).setTitle("Restore project backup").setMessage("Import copies of all projects, including archived and trashed projects. Existing projects will not be overwritten. Repeated imports create copies.").setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->performBackup(request,uri)).show();}else performBackup(request,uri);
@@ -232,4 +237,68 @@ public final class MainActivity extends Activity {
  @Override protected void onPause(){if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();if(livePreview!=null)livePreview.resume();}
  @Override protected void onDestroy(){if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
+
+ private JSONObject mediaCall(long id,String mode,String raw)throws Exception{
+  JSONObject result=new JSONObject(nativeMedia(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),id,mode,raw));
+  if(result.has("error"))throw new java.io.IOException(result.getString("error"));return result;
+ }
+ private void pickMedia(){
+  if(selectedProject==0)return;mediaPickerProject=selectedProject;
+  android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+  intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType("*/*");
+  intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,new String[]{"video/*","audio/*","image/*"});
+  intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,true);
+  intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION|android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+  try{startActivityForResult(intent,MEDIA_PICK);}catch(Exception e){mediaPickerProject=0;Toast.makeText(this,"File picker unavailable",Toast.LENGTH_LONG).show();}
+ }
+ private void importPickedMedia(android.content.Intent data,long id){
+  if(id==0)return;
+  java.util.LinkedHashSet<android.net.Uri> uris=new java.util.LinkedHashSet<>();
+  if(data.getData()!=null)uris.add(data.getData());
+  android.content.ClipData clips=data.getClipData();if(clips!=null)for(int i=0;i<clips.getItemCount();i++){android.net.Uri u=clips.getItemAt(i).getUri();if(u!=null)uris.add(u);}
+  if(uris.size()>100){Toast.makeText(this,"Select up to 100 files at once",Toast.LENGTH_LONG).show();return;}
+  Toast.makeText(this,"Reading media metadata…",Toast.LENGTH_SHORT).show();
+  MEDIA_EXEC.execute(()->{
+   org.json.JSONArray items=new org.json.JSONArray();java.util.ArrayList<String> errors=new java.util.ArrayList<>();
+   for(android.net.Uri uri:uris){try{
+    getContentResolver().takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    items.put(MediaProbe.read(getApplicationContext(),uri));
+   }catch(Exception e){errors.add(uri.getLastPathSegment()+": "+e.getClass().getSimpleName());}}
+   runOnUiThread(()->{
+    // Commit on the UI thread alongside all other catalog writes, even if picker activity is being replaced.
+    try{int added=items.length()==0?0:mediaCall(id,"import",items.toString()).optInt("added");
+     if(!isDestroyed()&&!isFinishing()){
+      if(selectedProject==id&&workspace.equals("Edit"))render();
+      Toast.makeText(this,added+" added, "+(items.length()-added)+" refreshed, "+errors.size()+" failed",Toast.LENGTH_LONG).show();
+      if(!errors.isEmpty())new android.app.AlertDialog.Builder(this).setTitle("Some files could not be imported").setMessage(android.text.TextUtils.join("\n",errors)).setPositiveButton("OK",null).show();
+     }
+    }catch(Exception e){if(!isDestroyed())Toast.makeText(this,"Media save failed: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+   });
+  });
+ }
+ private void mediaLibrary(){
+  final long id=selectedProject;
+  body.addView(label("Project media",20,colors[2]));body.addView(action("+ Import media",true,this::pickMedia));
+  JSONObject data=callProjects("open",id,"",0,0,0);if(data==null)return;
+  org.json.JSONArray entries=data.optJSONArray("entries"),media=null;
+  if(entries!=null)for(int i=0;i<entries.length();i++){JSONObject e=entries.optJSONObject(i);if(e!=null&&e.optLong("id")==id){media=e.optJSONArray("media");break;}}
+  if(media==null||media.length()==0){body.addView(label("No imported media",14,colors[3]));return;}
+  for(int i=0;i<media.length();i++){
+   JSONObject m=media.optJSONObject(i);if(m==null)continue;String uri=m.optString("uri"),name=m.optString("name");
+   LinearLayout card=column();card.setBackground(bg(colors[1],10));body.addView(card);
+   card.addView(label(name,16,colors[2]));String details=m.optString("mime");
+   if(m.has("width")&&!m.isNull("width"))details+=" · "+m.optInt("width")+" × "+m.optInt("height");
+   if(!m.isNull("duration_ms"))details+=" · "+String.format(java.util.Locale.ROOT,"%.3f s",m.optLong("duration_ms")/1000.0);
+   if(!m.isNull("fps"))details+=" · "+m.optDouble("fps")+" FPS (metadata)";
+   if(!m.isNull("rotation"))details+=" · "+m.optInt("rotation")+"°";
+   if(!m.isNull("size_bytes"))details+=" · "+android.text.format.Formatter.formatFileSize(this,m.optLong("size_bytes"));
+   if(!m.isNull("video_codec"))details+="\n"+m.optString("video_codec");
+   if(!m.isNull("audio_codec"))details+=" · "+m.optString("audio_codec");
+   if(!m.isNull("sample_rate"))details+=" · "+m.optInt("sample_rate")+" Hz";
+   if(!m.isNull("channels"))details+=" · "+m.optInt("channels")+" ch";
+   card.addView(label(details,13,colors[3]));TextView status=label("Checking source…",13,colors[3]);card.addView(status);
+   MEDIA_EXEC.execute(()->{boolean ok=MediaProbe.accessible(getApplicationContext(),uri);runOnUiThread(()->{if(!isDestroyed()&&status.isAttachedToWindow())status.setText(ok?"Source available":"Missing or inaccessible source — import again");});});
+   card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
+  }
+ }
 }
