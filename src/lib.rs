@@ -40,3 +40,5 @@ pub struct RenderGraph { pub inputs: BTreeMap<u64,Vec<u64>> }
 impl RenderGraph {
     pub fn plan(&self,output:u64)->Result<Vec<u64>, &'static str>{fn visit(g:&RenderGraph,n:u64,active:&mut BTreeSet<u64>,done:&mut BTreeSet<u64>,out:&mut Vec<u64>)->Result<(), &'static str>{if done.contains(&n){return Ok(());}if !active.insert(n){return Err("render graph cycle");}for &d in g.inputs.get(&n).ok_or("missing node")?{visit(g,d,active,done,out)?;}active.remove(&n);done.insert(n);out.push(n);Ok(())}let mut out=vec![];visit(self,output,&mut BTreeSet::new(),&mut BTreeSet::new(),&mut out)?;Ok(out)}
 }
+
+pub mod projects;

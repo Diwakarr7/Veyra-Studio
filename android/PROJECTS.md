@@ -1,0 +1,1 @@
+Phase 4 local catalog: create, search, open, rename, duplicate, favorite, archive, trash and restore. Metadata and project instructions persist in app-private storage. Single writer; edits saved on each successful mutation. No media import, real editing, thumbnails, portable project export, historical snapshots or cache management yet. Uninstall removes local app data.

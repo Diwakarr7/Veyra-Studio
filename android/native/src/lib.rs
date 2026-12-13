@@ -20,3 +20,17 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeSettings(mut env
 }
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:JNIEnv,_class:JClass)->jstring {env.new_string(WORKSPACES.join("|")).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env:JNIEnv,_class:JClass,path:JString,request:JString)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+ let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&request)?);
+ let req:veyra_core::projects::Request=serde_json::from_str(&raw)?;
+ let write=req.action!="list"&&req.action!="open";let path=std::path::Path::new(&p);
+ let mut catalog=veyra_core::projects::Catalog::load(path)?;let selected=catalog.apply(req)?;
+ if write{catalog.save(path)?;}
+ Ok(serde_json::json!({"entries":catalog.entries,"selected":selected}))
+ })();
+ let response=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
+ env.new_string(response.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
