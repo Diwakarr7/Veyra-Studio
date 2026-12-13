@@ -1,8 +1,22 @@
-use jni::{JNIEnv, objects::JClass, sys::jstring};
+use jni::{JNIEnv, objects::{JClass,JString}, sys::{jstring,jintArray}};
 use veyra_core::Project;
+#[path="../../../src/appearance.rs"] mod appearance;
+use appearance::{Appearance,Theme,Accent,WORKSPACES};
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCoreStatus(env: JNIEnv, _class: JClass) -> jstring {
-    let project = Project::new("Android smoke test".into());
-    let status = if project.validate().is_ok() { "Rust core ready" } else { "Rust core validation failed" };
-    env.new_string(status).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+ let project=Project::new("Android smoke test".into());
+ env.new_string(if project.validate().is_ok(){"Rust core ready"}else{"Rust core validation failed"}).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+fn parse(env:&mut JNIEnv,input:JString)->Appearance {let mut a=env.get_string(&input).ok().and_then(|s|serde_json::from_str::<Appearance>(&String::from(s)).ok()).unwrap_or_default();a.normalize();a}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativePalette(mut env:JNIEnv,_class:JClass,input:JString)->jintArray{
+ let a=parse(&mut env,input);let p=a.palette().map(|x|x as i32);match env.new_int_array(5){Ok(arr)=>{if env.set_int_array_region(&arr,0,&p).is_ok(){arr.into_raw()}else{std::ptr::null_mut()}},Err(_)=>std::ptr::null_mut()}
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeSettings(mut env:JNIEnv,_class:JClass,theme:JString,accent:JString,scale:i32,compact:u8)->jstring{
+ let t=env.get_string(&theme).map(String::from).unwrap_or_default();let c=env.get_string(&accent).map(String::from).unwrap_or_default();
+ let mut a=Appearance{theme:match t.as_str(){"Amoled"=>Theme::Amoled,"Light"=>Theme::Light,_=>Theme::Midnight},accent:match c.as_str(){"Blue"=>Accent::Blue,"Teal"=>Accent::Teal,"Rose"=>Accent::Rose,_=>Accent::Violet},scale:scale.max(0) as u32,compact:compact!=0};a.normalize();
+ env.new_string(serde_json::to_string(&a).unwrap_or_default()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:JNIEnv,_class:JClass)->jstring {env.new_string(WORKSPACES.join("|")).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
