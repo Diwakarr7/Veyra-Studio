@@ -1,0 +1,2 @@
+# Android foundation
+ARM64 debug smoke-test application. Android SDK 35, NDK 27.2, Java 17, Gradle 8.9. CI builds a Rust JNI shared library and checks its inclusion in the APK. The launcher invokes the core project validation and displays the result. No GPU, media playback, or editor UI yet. Download the debug APK from the Android workflow artifacts after a successful run. Device launch is a separate acceptance test.
