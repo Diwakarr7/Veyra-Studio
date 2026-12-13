@@ -14,6 +14,7 @@ public final class MainActivity extends Activity {
  private static native String nativeSettings(String theme,String accent,int scale,boolean compact);
  private static native String nativeWorkspaces();
  private static native String nativeGpuSmoke();
+ private static native String nativeBackup(String path,String mode,String input);
  private static final java.util.concurrent.ExecutorService GPU_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
  private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
@@ -51,7 +52,7 @@ public final class MainActivity extends Activity {
   if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
- private void settings(){body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
+ private void settings(){body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
 
  private JSONObject callProjects(String action,long id,String name,int w,int h,int fps){
   try{JSONObject req=new JSONObject();req.put("action",action);req.put("id",id);req.put("name",name);req.put("width",w);req.put("height",h);req.put("fps",fps);
@@ -188,5 +189,37 @@ public final class MainActivity extends Activity {
  private void showUpdatedNotice(){
   android.content.SharedPreferences p=getSharedPreferences("updates",MODE_PRIVATE);long pending=p.getLong("pending_version",0);if(pending==0)return;
   try{android.content.pm.PackageInfo i=getPackageManager().getPackageInfo(getPackageName(),0);long code=android.os.Build.VERSION.SDK_INT>=28?i.getLongVersionCode():i.versionCode;if(code>=pending){p.edit().remove("pending_version").apply();new android.app.AlertDialog.Builder(this).setTitle("Update installed").setMessage("Veyra Studio has restarted on build "+code+". Your local projects are preserved.").setPositiveButton("OK",null).show();}}catch(Exception ignored){}
+ }
+
+ private static final int BACKUP_EXPORT=4101,BACKUP_IMPORT=4102;
+ private void backupPicker(boolean export){
+  android.content.Intent intent=new android.content.Intent(export?android.content.Intent.ACTION_CREATE_DOCUMENT:android.content.Intent.ACTION_OPEN_DOCUMENT);
+  intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType(export?"application/json":"*/*");
+  if(export)intent.putExtra(android.content.Intent.EXTRA_TITLE,"Veyra-projects-"+System.currentTimeMillis()+".json");
+  try{startActivityForResult(intent,export?BACKUP_EXPORT:BACKUP_IMPORT);}catch(Exception e){Toast.makeText(this,"File picker unavailable",Toast.LENGTH_LONG).show();}
+ }
+ private JSONObject backupCall(String mode,String input)throws Exception{
+  JSONObject r=new JSONObject(nativeBackup(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),mode,input));
+  if(r.has("error"))throw new java.io.IOException(r.getString("error"));return r;
+ }
+ @Override protected void onActivityResult(int request,int result,android.content.Intent data){
+  super.onActivityResult(request,result,data);
+  if((request!=BACKUP_EXPORT&&request!=BACKUP_IMPORT)||result!=RESULT_OK||data==null||data.getData()==null)return;
+  android.net.Uri uri=data.getData();
+  if(request==BACKUP_IMPORT){new android.app.AlertDialog.Builder(this).setTitle("Restore project backup").setMessage("Import copies of all projects, including archived and trashed projects. Existing projects will not be overwritten. Repeated imports create copies.").setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->performBackup(request,uri)).show();}else performBackup(request,uri);
+ }
+ private void performBackup(int request,android.net.Uri uri){
+  try{
+   if(request==BACKUP_EXPORT){
+    JSONObject r=backupCall("export","");byte[] bytes=r.getString("backup").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if(bytes.length>16*1024*1024)throw new java.io.IOException("Backup exceeds 16 MB");
+    try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new java.io.IOException("Cannot open destination");out.write(bytes);out.flush();}
+    Toast.makeText(this,"Exported "+r.getInt("count")+" projects. Keep this file outside the app.",Toast.LENGTH_LONG).show();
+   }else{
+    java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new java.io.IOException("Cannot open backup");byte[] buf=new byte[8192];int count;while((count=in.read(buf))!=-1){if(bytes.size()+count>16*1024*1024)throw new java.io.IOException("Backup exceeds 16 MB");bytes.write(buf,0,count);}}
+    JSONObject r=backupCall("import",bytes.toString("UTF-8"));render();Toast.makeText(this,"Restored "+r.getInt("count")+" projects",Toast.LENGTH_LONG).show();
+   }
+  }catch(Exception e){new android.app.AlertDialog.Builder(this).setTitle("Backup operation failed").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
  }
 }

@@ -38,3 +38,12 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env
 mod gpu;
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"GPU initialization or rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:JNIEnv,_class:JClass,path:JString,mode:JString,input:JString)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+ let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
+ let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
+ match mode.as_str(){"export"=>Ok(serde_json::json!({"backup":c.backup_json()?,"count":c.entries.len()})),"import"=>{let count=c.merge_backup(&raw)?;c.save(path)?;Ok(serde_json::json!({"count":count}))},_=>Err("unknown backup operation".into())}
+ })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
