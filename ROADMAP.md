@@ -1,0 +1,56 @@
+# Veyra Studio development roadmap
+
+## Goal and constraints
+Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut accessibility, After Effects motion graphics, DaVinci-style color, Fusion compositing and Fairlight-inspired audio. Offline-first, no mandatory account, subscription or watermark. Preserve all existing features and project compatibility. Functionality before cosmetic redesign. OnePlus Pad 3 / Adreno 830 is the initial physical test device, not the only supported hardware.
+
+## Status at adoption
+- [x] Phase 1 Rust project/timeline foundation (host tests).
+- [x] Phase 2 Android JNI and APK foundation (device tested).
+- [x] Phase 3 basic native UI and appearance (device tested).
+- [x] Phase 4 project catalog and composition settings (device tested).
+- [x] Phase 5A Vulkan shader rendering and pixel verification (device tested).
+- [x] Backup/restore of project metadata (device tested).
+- [ ] In-app update download/install/relaunch: compiled; permanent signing, releases and installation verification pending.
+- [ ] Phase 5B persistent context: CI passed at f81bce1; physical reuse/release test pending.
+
+## Milestone 1: usable editing vertical slice
+Keep existing phase identifiers where possible; this is the new execution order.
+| Step | Scope | Acceptance gate |
+| --- | --- | --- |
+| 5B | Persistent Vulkan context | Two diagnostic renders reuse generation; explicit release recreates context; background handling verified |
+| 5C | Bounded texture pool, checked byte accounting and trim | Reuse and eviction tests; bounded estimated allocation; repeated renders and low-memory behavior on device |
+| 5D | Android live rendering surface | Visible GPU-rendered frames; resize, rotation, pause/resume and surface destruction safe |
+| 6A | Media import and metadata | SAF picker, persistent URI permission, video metadata and missing-media handling |
+| 6B | Hardware decode | MediaCodec capability probe and timed frames; support documented by codec/profile; copy-based fallback; investigate AHardwareBuffer/Vulkan interop separately |
+| 7A | Preview playback | Clock, play/pause/seek, orientation and aspect ratio; timestamp-based frame selection |
+| 7B | Timeline editing | Multiple clips, trim/split/reorder/merge, undo/redo, save/reopen, non-destructive original media |
+| 7C | Basic audio and A/V sync | Audio playback, volume/mute, timestamp synchronization |
+| 7D | First export | Hardware H.264/AAC MP4 where supported; progress, cancel, output URI, verify exported duration and playback |
+| 5E | Multilayer compositing | Image/video/text layers, opacity, transforms and blend ordering |
+A usable MVP is achieved only when a real clip can be imported, previewed, edited, saved, reopened and exported on device.
+
+## Milestone 2: reliability and real-workload optimization
+- 5F shader/pipeline caching; 5G adaptive preview resolution; 5H performance benchmark; 5I thermal/battery/resource policy.
+- Proxy generation and relinking; render cache with invalidation; disk quotas; memory pressure handling; crash recovery, atomic autosave, snapshots and recovery tests.
+- Zero-copy decoder-to-Vulkan and encoder interop via supported hardware buffers and explicit synchronization; verify driver extensions, format/color metadata, lifetimes and fences. Never assume universal support. Keep measured copy fallback.
+- Balanced, battery saver, performance, maximum quality and smart adaptive modes. Preview quality independent of export quality. Benchmark real 1080p/4K clips, frame pacing, dropped frames, memory and thermal behavior. 8K is capability-dependent, not a guarantee.
+- Background export with Android lifecycle/foreground service compliance, cancellation and resource arbitration.
+
+## Milestone 3: professional feature expansion
+8. Free licensed shader effects and transitions: registry, presets, asset attribution and license audit.
+9. Motion: keyframes, interpolation, graph editor, text animation, nested compositions, adjustment layers.
+10. Masking and compositing: blend modes, track mattes, node-based compositing, reusable graphs.
+11. Color: scopes, curves, LUTs, color management, 10-bit/HDR pipeline when supported.
+12. Audio: mixer, waveforms, DSP, EQ, dynamics, automation, audio effects.
+13. Tracking and 3D: motion tracking, camera/lights and 3D layers as feasible.
+14. Optional offline AI: downloadable/importable/removable model packs, ONNX compatibility validation, model hashes/licenses, CPU/GPU/accelerator selection and resource limits. Denoise, speech enhancement, subtitles, segmentation, tracking, upscale, interpolation and scene detection.
+15. Advanced export: codec/profile/color capabilities, presets, queue, background processing and quality controls.
+16. Optimization and portability: profiling, resource policies, desktop platform adapters, compatibility testing.
+17. Premium tablet UI: dockable/resizable panels, gestures, shortcuts, custom workspaces, theme and accessibility. Preserve functionality.
+18. Plugin SDK, integration testing and stable release. Desktop ports follow platform adapter validation.
+
+## Parallel distribution track (blocking stable updates, not GPU work)
+Configure permanent signing using android/SIGNING.md and local setup script; verify backup outside private storage before any certificate migration. Publish signed baseline and higher version, test in-app confirmation/download/signature/install/relaunch and preservation of projects. Android consent and relaunch limits apply. Never commit key material. Until then debug APKs may conflict; stable update claims are prohibited.
+
+## Delivery policy
+For each code milestone: inspect current APIs and repository, implement bounded scope, add tests, commit, verify exact-commit CI, provide actual artifact, run device acceptance. Separate implemented/compiled/device-tested statuses. Keep earlier APIs and stored projects compatible; version migrations explicitly. No fabricated performance claims or successful builds. No cosmetic rewrite until MVP unless necessary for access or accessibility.
