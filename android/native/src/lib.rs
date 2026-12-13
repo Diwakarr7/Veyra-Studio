@@ -34,3 +34,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env
  let response=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(response.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+mod gpu;
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"GPU initialization or rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}

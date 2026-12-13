@@ -13,6 +13,9 @@ public final class MainActivity extends Activity {
  private static native int[] nativePalette(String json);
  private static native String nativeSettings(String theme,String accent,int scale,boolean compact);
  private static native String nativeWorkspaces();
+ private static native String nativeGpuSmoke();
+ private static final java.util.concurrent.ExecutorService GPU_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
  private long selectedProject=0; private String filter="All", query="";
  private SharedPreferences prefs;
@@ -48,7 +51,7 @@ public final class MainActivity extends Activity {
   if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
- private void settings(){choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
+ private void settings(){body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
 
  private JSONObject callProjects(String action,long id,String name,int w,int h,int fps){
   try{JSONObject req=new JSONObject();req.put("action",action);req.put("id",id);req.put("name",name);req.put("width",w);req.put("height",h);req.put("fps",fps);
@@ -94,5 +97,17 @@ public final class MainActivity extends Activity {
    actions.addView(action("More",false,()->{String[] opts={"Rename","Duplicate",fav?"Unfavorite":"Favorite",archived?"Unarchive":"Archive","Move to trash","Project settings"};new android.app.AlertDialog.Builder(this).setTitle(n).setItems(opts,(d,index)->{switch(index){case 0:nameDialog("Rename",n,v->mutate("rename",id,v));break;case 1:mutate("duplicate",id,"");break;case 2:mutate("favorite",id,"");break;case 3:mutate("archive",id,"");break;case 4:new android.app.AlertDialog.Builder(this).setMessage("Move project to trash? Original media is untouched.").setNegativeButton("Cancel",null).setPositiveButton("Move",(a,b)->mutate("delete",id,"")).show();break;case 5:compositionDialog(id,p);break;}}).show();}));}
   }if(count==0)cards.addView(label("No projects here",16,colors[3]));};
   search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){query=s.toString();populate.run();}public void afterTextChanged(android.text.Editable s){}});populate.run();
+ }
+
+ private void gpuDiagnostics(){
+  if(!GPU_BUSY.compareAndSet(false,true)){Toast.makeText(this,"GPU test already running",Toast.LENGTH_SHORT).show();return;}
+  LinearLayout target=body;TextView status=label("Running Vulkan render and pixel verification…",15,colors[2]);target.addView(status);
+  GPU_EXEC.execute(()->{String result;try{result=nativeGpuSmoke();}catch(Exception|LinkageError e){result="{\"error\":\"Native GPU test failed\"}";}finally{GPU_BUSY.set(false);}final String output=result;
+   runOnUiThread(()->{if(isFinishing()||isDestroyed()||body!=target)return;try{JSONObject r=new JSONObject(output);if(r.has("error")){status.setText("GPU test failed: "+r.getString("error"));return;}if(!r.optBoolean("verified")){status.setText("GPU output was not verified");return;}
+    status.setText("Vulkan pixel test passed\nGPU: "+r.optString("adapter")+"\nDriver: "+r.optString("driver")+"\nDevice type: "+r.optString("device_type")+"\nMax texture dimension: "+r.optInt("max_texture_dimension"));
+    int w=r.getInt("width"),h=r.getInt("height");if(w!=256||h!=128)throw new IllegalStateException("Unexpected preview size");org.json.JSONArray a=r.getJSONArray("pixels");if(a.length()!=w*h)throw new IllegalStateException("Invalid preview");int[] pixels=new int[w*h];for(int i=0;i<pixels.length;i++)pixels[i]=(int)a.getLong(i);
+    android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(pixels,w,h,android.graphics.Bitmap.Config.ARGB_8888);ImageView image=new ImageView(this);image.setImageBitmap(b);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);target.addView(image,new LinearLayout.LayoutParams(-1,dp(180)));
+   }catch(Exception e){status.setText("GPU result could not be displayed: "+e.getMessage());}});
+  });
  }
 }

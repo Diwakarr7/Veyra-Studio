@@ -9,3 +9,5 @@ veyra-core = { path = "../.." }
 jni = "0.21.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+wgpu = { version = "0.19.4", default-features = false, features = ["wgsl"] }
+pollster = "0.3"
