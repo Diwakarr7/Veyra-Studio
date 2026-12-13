@@ -63,8 +63,18 @@ jobs:
           echo "VEYRA_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "VEYRA_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
       - run: gradle -p android :app:assembleDebug
-      - name: Verify APK signature
-        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk'
+      - name: Verify APK signature and permanent certificate
+        env:
+          EXPECTED_CERT: ${{ vars.VEYRA_SIGNER_SHA256 }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/apk-cert.txt"
+          cat "$RUNNER_TEMP/apk-cert.txt"
+          if [ -n "$VEYRA_KEYSTORE_PATH" ] || [ "$PUBLISH" = "true" ]; then
+            actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-cert.txt")
+            expected=$(printf '%s' "$EXPECTED_CERT" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            test "${#expected}" -eq 64 && test "$actual" = "$expected" || { echo "Permanent signing certificate missing or mismatched"; exit 1; }
+          fi
       - name: Verify packaged native library
         run: unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libveyra_android.so'
       - uses: actions/upload-artifact@v4

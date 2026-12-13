@@ -47,3 +47,6 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:J
  match mode.as_str(){"export"=>Ok(serde_json::json!({"backup":c.backup_json()?,"count":c.entries.len()})),"import"=>{let count=c.merge_backup(&raw)?;c.save(path)?;Ok(serde_json::json!({"count":count}))},_=>Err("unknown backup operation".into())}
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuRelease(_env:JNIEnv,_class:JClass){gpu::release();}
