@@ -1,10 +1,20 @@
 name: Android ARM64 debug APK
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a signed update to GitHub Releases
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      VEYRA_VERSION_CODE: ${{ github.run_number + 1 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -31,7 +41,30 @@ jobs:
           cargo build --manifest-path android/native/Cargo.toml --target aarch64-linux-android --release
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp android/native/target/aarch64-linux-android/release/libveyra_android.so android/app/src/main/jniLibs/arm64-v8a/
+      - name: Configure stable signing when available
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          KEY_B64: ${{ secrets.VEYRA_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.VEYRA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VEYRA_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.VEYRA_KEY_PASSWORD }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ -z "$KEY_B64" ]; then
+            if [ "$PUBLISH" = "true" ]; then echo "Stable signing secrets required"; exit 1; fi
+            echo "Using runner debug key; not suitable for published updates"
+            exit 0
+          fi
+          test -n "$STORE_PASS" && test -n "$KEY_ALIAS" && test -n "$KEY_PASS"
+          umask 077
+          printf '%s' "$KEY_B64" | base64 --decode > "$RUNNER_TEMP/veyra-signing.jks"
+          echo "VEYRA_KEYSTORE_PATH=$RUNNER_TEMP/veyra-signing.jks" >> "$GITHUB_ENV"
+          echo "VEYRA_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "VEYRA_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "VEYRA_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
       - run: gradle -p android :app:assembleDebug
+      - name: Verify APK signature
+        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk'
       - name: Verify packaged native library
         run: unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libveyra_android.so'
       - uses: actions/upload-artifact@v4
@@ -39,3 +72,21 @@ jobs:
           name: veyra-studio-arm64-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CODE: ${{ github.run_number + 1 }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: veyra-studio-arm64-debug
+      - name: Publish versioned APK
+        run: |
+          mv app-debug.apk veyra-studio-arm64.apk
+          gh release create "build-$CODE" veyra-studio-arm64.apk --target "$GITHUB_SHA" --title "Veyra Studio 0.1.$CODE" --notes "Development build. Android ARM64. Install over a compatible, identically signed version." --latest

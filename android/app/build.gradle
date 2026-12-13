@@ -2,12 +2,29 @@ plugins { id 'com.android.application' }
 android {
     namespace 'studio.veyra.app'
     compileSdk 35
+    def buildCode = (System.getenv('VEYRA_VERSION_CODE') ?: '1').toInteger()
+    def keyPath = System.getenv('VEYRA_KEYSTORE_PATH')
+    signingConfigs {
+        if (keyPath) {
+            stable {
+                storeFile file(keyPath)
+                storePassword System.getenv('VEYRA_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('VEYRA_KEY_ALIAS')
+                keyPassword System.getenv('VEYRA_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (keyPath) signingConfig signingConfigs.stable
+        }
+    }
     defaultConfig {
         applicationId 'studio.veyra.app'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode buildCode
+        versionName "0.1.${buildCode}"
         ndk { abiFilters 'arm64-v8a' }
     }
 }

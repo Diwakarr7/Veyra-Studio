@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
   if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
- private void settings(){body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
+ private void settings(){body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
 
  private JSONObject callProjects(String action,long id,String name,int w,int h,int fps){
   try{JSONObject req=new JSONObject();req.put("action",action);req.put("id",id);req.put("name",name);req.put("width",w);req.put("height",h);req.put("fps",fps);
@@ -109,5 +109,38 @@ public final class MainActivity extends Activity {
     android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(pixels,w,h,android.graphics.Bitmap.Config.ARGB_8888);ImageView image=new ImageView(this);image.setImageBitmap(b);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);target.addView(image,new LinearLayout.LayoutParams(-1,dp(180)));
    }catch(Exception e){status.setText("GPU result could not be displayed: "+e.getMessage());}});
   });
+ }
+
+ private boolean updateBusy=false;
+ private void checkUpdates(){
+  if(updateBusy)return;updateBusy=true;
+  LinearLayout target=body;TextView status=label("Checking GitHub Releases…",15,colors[2]);target.addView(status);
+  final long installed;try{android.content.pm.PackageInfo p=getPackageManager().getPackageInfo(getPackageName(),0);installed=android.os.Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;}catch(Exception e){updateBusy=false;status.setText("Cannot read installed version");return;}
+  new Thread(()->{
+   String message;String download=null;
+   java.net.HttpURLConnection conn=null;
+   try{
+    conn=(java.net.HttpURLConnection)new java.net.URL("https://api.github.com/repos/Diwakarr7/Veyra-Studio/releases/latest").openConnection();
+    conn.setConnectTimeout(10000);conn.setReadTimeout(10000);conn.setRequestProperty("Accept","application/vnd.github+json");
+    int code=conn.getResponseCode();
+    if(code==404){message="No published update yet. Installed build: "+installed;}
+    else if(code!=200){message="Update check unavailable (HTTP "+code+").";}
+    else{
+     java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+     try(java.io.InputStream in=conn.getInputStream()){byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(bytes.size()+n>1048576)throw new java.io.IOException("Response too large");bytes.write(buf,0,n);}}
+     JSONObject release=new JSONObject(bytes.toString("UTF-8"));String tag=release.optString("tag_name");
+     if(!tag.matches("build-[0-9]{1,10}"))throw new java.io.IOException("Invalid release version");
+     long latest=Long.parseLong(tag.substring(6));
+     if(latest<=installed){message="You are up to date. Installed build: "+installed;}
+     else{
+      String expected="https://github.com/Diwakarr7/Veyra-Studio/releases/download/"+tag+"/veyra-studio-arm64.apk";
+      org.json.JSONArray assets=release.optJSONArray("assets");
+      if(assets!=null)for(int i=0;i<assets.length();i++){JSONObject a=assets.optJSONObject(i);if(a!=null&&expected.equals(a.optString("browser_download_url"))){download=expected;break;}}
+      message=download==null?"New release found, but no compatible APK asset.":"Update available: build "+latest+" (installed "+installed+"). Android checks the APK signature before installation.";
+     }
+    }
+   }catch(Exception e){message="Update check failed. Check your internet connection and try again.";}finally{if(conn!=null)conn.disconnect();}
+   final String text=message,url=download;runOnUiThread(()->{updateBusy=false;if(isFinishing()||isDestroyed()||body!=target)return;status.setText(text);if(url!=null)target.addView(action("Download update",true,()->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url)));}catch(Exception e){Toast.makeText(this,"No browser available",Toast.LENGTH_LONG).show();}}));});
+  },"veyra-update-check").start();
  }
 }
