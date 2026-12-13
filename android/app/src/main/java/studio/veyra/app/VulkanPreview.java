@@ -1,0 +1,59 @@
+package studio.veyra.app;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.widget.TextView;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/** One serialized native preview worker; no CPU pixel readback. */
+final class VulkanPreview implements SurfaceHolder.Callback {
+ private static native String nativeOpen(Surface surface,int width,int height);
+ private static native long nativeFrame(int width,int height);
+ private static native void nativeClose();
+ private static final ScheduledExecutorService WORKER=Executors.newSingleThreadScheduledExecutor();
+ private final Handler ui=new Handler(Looper.getMainLooper());
+ private final SurfaceView view;
+ private final TextView status;
+ private volatile int generation=0,width=0,height=0;
+ private volatile boolean enabled=true,available=false;
+ VulkanPreview(SurfaceView view,TextView status){this.view=view;this.status=status;view.getHolder().addCallback(this);}
+ @Override public void surfaceCreated(SurfaceHolder holder){available=true;}
+ @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){
+  width=w;height=h;available=true;
+  if(enabled)restart();
+ }
+ @Override public void surfaceDestroyed(SurfaceHolder holder){available=false;stop();}
+ void pause(){enabled=false;stop();}
+ void resume(){enabled=true;if(available&&width>0&&height>0)restart();}
+ void dispose(){enabled=false;available=false;view.getHolder().removeCallback(this);stop();}
+ private void stop(){generation++;WORKER.execute(VulkanPreview::nativeClose);}
+ private void message(int token,String text){ui.post(()->{if(token==generation)status.setText(text);});}
+ private void restart(){
+  final int token=++generation;final Surface s=view.getHolder().getSurface();
+  WORKER.execute(()->{
+   nativeClose();
+   if(token!=generation||!enabled||!available||!s.isValid())return;
+   String result=nativeOpen(s,width,height);
+   if(token!=generation){nativeClose();return;}
+   if(result==null||!result.startsWith("OK:")){message(token,"Preview unavailable: "+result);nativeClose();return;}
+   message(token,result+" · target 30 FPS");tick(token,System.nanoTime(),0);
+  });
+ }
+ private void tick(int token,long started,long previous){
+  if(token!=generation||!enabled||!available)return;
+  long begin=System.nanoTime();long frames=nativeFrame(width,height);
+  if(frames<0){message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
+  long elapsed=System.nanoTime()-started;
+  if(frames==1||frames/30>previous/30){
+   double fps=frames*1e9/Math.max(1,elapsed);
+   message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
+  }
+  long delay=Math.max(0,33_333_333L-(System.nanoTime()-begin));
+  WORKER.schedule(()->tick(token,started,frames),delay,TimeUnit.NANOSECONDS);
+ }
+}

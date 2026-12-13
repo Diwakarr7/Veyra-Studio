@@ -11,8 +11,9 @@ Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut ac
 - [x] Phase 5A Vulkan shader rendering and pixel verification (device tested).
 - [x] Backup/restore of project metadata (device tested).
 - [x] Permanent signing, release publishing and in-app update from build 13 to 14 (user confirmed device test).
-- [ ] Phase 5B persistent context: CI passed at f81bce1; physical reuse/release test pending.
-- [ ] Phase 5C bounded texture pool: implementation committed; CI and device tests pending.
+- [x] Phase 5B persistent context: device tested on build 15.
+- [x] Phase 5C bounded texture pool: CI and device testing passed on build 15.
+- [ ] Phase 5D direct Android Vulkan surface: implementation committed; CI and device testing pending.
 
 ## Milestone 1: usable editing vertical slice
 Keep existing phase identifiers where possible; this is the new execution order.

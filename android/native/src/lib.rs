@@ -53,3 +53,17 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuRelease(_env:
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuTrim(_env:JNIEnv,_class:JClass){gpu::trim();}
+
+mod surface;
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeOpen(env:JNIEnv,_class:JClass,window:jni::objects::JObject,w:i32,h:i32)->jstring{
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||surface::open(&env,&window,w.max(0)as u32,h.max(0)as u32)));
+ let message=match result{Ok(Ok(v))=>format!("OK: Vulkan {}",v),Ok(Err(e))=>e,Err(_)=>"Vulkan surface initialization panicked".into()};
+ env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeFrame(_env:JNIEnv,_class:JClass,w:i32,h:i32)->i64{
+ match std::panic::catch_unwind(||surface::frame(w.max(0)as u32,h.max(0)as u32)){Ok(Ok(v))=>v as i64,_=>-1}
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIEnv,_class:JClass){let _=std::panic::catch_unwind(surface::close);}
