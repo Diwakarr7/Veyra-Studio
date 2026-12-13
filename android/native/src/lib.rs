@@ -50,3 +50,6 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:J
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuRelease(_env:JNIEnv,_class:JClass){gpu::release();}
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuTrim(_env:JNIEnv,_class:JClass){gpu::trim();}

@@ -1,10 +1,15 @@
 //! Persistent, lazily initialized Vulkan context; serialized offscreen rendering.
 use std::sync::{mpsc,Mutex};
+use veyra_core::texture_pool::{Pool,TextureKey};
+const BUDGET:u64=32*1024*1024;
+fn key(w:u32,h:u32)->TextureKey{TextureKey{width:w,height:h,bytes_per_pixel:4,format:1,usage:3}}
+fn allocate(device:&wgpu::Device,k:TextureKey)->wgpu::Texture{device.create_texture(&wgpu::TextureDescriptor{label:Some("Pooled RGBA8 target"),size:wgpu::Extent3d{width:k.width,height:k.height,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]})}
 use std::sync::atomic::{AtomicU64,Ordering};
 static CONTEXT:Mutex<Option<Context>>=Mutex::new(None);
 static GENERATION:AtomicU64=AtomicU64::new(0);
-struct Context {buffer:wgpu::Buffer,pipeline:wgpu::RenderPipeline,view:wgpu::TextureView,texture:wgpu::Texture,queue:wgpu::Queue,device:wgpu::Device,info:wgpu::AdapterInfo,max_texture:u32,generation:u64,frames:u64,_instance:wgpu::Instance}
+struct Context {buffer:wgpu::Buffer,pipeline:wgpu::RenderPipeline,pool:Pool<wgpu::Texture>,queue:wgpu::Queue,device:wgpu::Device,info:wgpu::AdapterInfo,max_texture:u32,generation:u64,frames:u64,_instance:wgpu::Instance}
 pub fn release(){let mut guard=CONTEXT.lock().unwrap_or_else(|e|e.into_inner());*guard=None;}
+pub fn trim(){let mut guard=CONTEXT.lock().unwrap_or_else(|e|e.into_inner());if let Some(c)=guard.as_mut(){c.pool.trim();}}
 pub fn smoke()->Result<Value,String>{let mut guard=CONTEXT.lock().map_err(|_|"GPU context lock poisoned")?;if guard.is_none(){*guard=Some(pollster::block_on(init())?);}let result=pollster::block_on(guard.as_mut().unwrap().render());if result.is_err(){*guard=None;}result}
 use serde_json::{json,Value};
 const W:u32=256;
@@ -25,18 +30,19 @@ async fn init()->Result<Context,String>{
  let limits=adapter.limits();let max_texture=limits.max_texture_dimension_2d;
  let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:Some("Veyra Vulkan smoke"),required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults().using_resolution(limits)},None).await.map_err(|e|e.to_string())?;
  device.push_error_scope(wgpu::ErrorFilter::Validation);
- let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("Smoke texture"),size:wgpu::Extent3d{width:W,height:H,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
- let view=texture.create_view(&Default::default());
  let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Gradient"),source:wgpu::ShaderSource::Wgsl(SHADER.into())});
  let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("Gradient pipeline"),layout:None,vertex:wgpu::VertexState{module:&shader,entry_point:"vs",buffers:&[]},fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs",targets:&[Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
  let buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Readback"),size:(W*H*4) as u64,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
  if let Some(e)=device.pop_error_scope().await{return Err(e.to_string());}
- Ok(Context{buffer,pipeline,view,texture,queue,device,info,max_texture,generation:GENERATION.fetch_add(1,Ordering::Relaxed)+1,frames:0,_instance:instance})
+ Ok(Context{buffer,pipeline,pool:Pool::new(BUDGET),queue,device,info,max_texture,generation:GENERATION.fetch_add(1,Ordering::Relaxed)+1,frames:0,_instance:instance})
 }
 impl Context {
  async fn render(&mut self)->Result<Value,String>{
  let start=std::time::Instant::now();
- let Self{buffer,pipeline,view,texture,queue,device,..}=self;
+ let Self{buffer,pipeline,pool,queue,device,..}=self;
+ let k=key(W,H);
+ let pixels=pool.with_resource(k,||Ok(allocate(device,k)),|texture|pollster::block_on(async {
+ let view=texture.create_view(&Default::default());
  device.push_error_scope(wgpu::ErrorFilter::Validation);
  let mut encoder=device.create_command_encoder(&Default::default());
  {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("Gradient pass"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});pass.set_pipeline(&pipeline);pass.draw(0..3,0..1);}
@@ -49,7 +55,10 @@ impl Context {
  let verified=check(16,16)&&check(230,110)&&check(128,64);
  let pixels:Vec<u32>=bytes.chunks_exact(4).map(|p|u32::from_be_bytes([p[3],p[0],p[1],p[2]])).collect();drop(bytes);buffer.unmap();
  if !verified{return Err("GPU pixel verification failed".into());}
+ Ok(pixels)
+ }))?;
+ let stats=pool.stats();
  self.frames+=1;
- Ok(json!({"adapter":self.info.name,"backend":"Vulkan","driver":self.info.driver,"device_type":format!("{:?}",self.info.device_type),"max_texture_dimension":self.max_texture,"width":W,"height":H,"pixels":pixels,"verified":true,"context_generation":self.generation,"frames_rendered":self.frames,"render_readback_ms":start.elapsed().as_secs_f64()*1000.0}))
+ Ok(json!({"adapter":self.info.name,"backend":"Vulkan","driver":self.info.driver,"device_type":format!("{:?}",self.info.device_type),"max_texture_dimension":self.max_texture,"width":W,"height":H,"pixels":pixels,"verified":true,"context_generation":self.generation,"frames_rendered":self.frames,"render_readback_ms":start.elapsed().as_secs_f64()*1000.0,"pool_hits":stats.hits,"pool_misses":stats.misses,"pool_evictions":stats.evictions,"pool_bytes":stats.bytes,"pool_peak":stats.peak,"pool_count":stats.count,"pool_budget":stats.budget}))
  }
 }

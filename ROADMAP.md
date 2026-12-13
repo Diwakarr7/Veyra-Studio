@@ -10,8 +10,9 @@ Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut ac
 - [x] Phase 4 project catalog and composition settings (device tested).
 - [x] Phase 5A Vulkan shader rendering and pixel verification (device tested).
 - [x] Backup/restore of project metadata (device tested).
-- [ ] In-app update download/install/relaunch: compiled; permanent signing, releases and installation verification pending.
+- [x] Permanent signing, release publishing and in-app update from build 13 to 14 (user confirmed device test).
 - [ ] Phase 5B persistent context: CI passed at f81bce1; physical reuse/release test pending.
+- [ ] Phase 5C bounded texture pool: implementation committed; CI and device tests pending.
 
 ## Milestone 1: usable editing vertical slice
 Keep existing phase identifiers where possible; this is the new execution order.
@@ -50,7 +51,7 @@ A usable MVP is achieved only when a real clip can be imported, previewed, edite
 18. Plugin SDK, integration testing and stable release. Desktop ports follow platform adapter validation.
 
 ## Parallel distribution track (blocking stable updates, not GPU work)
-Configure permanent signing using android/SIGNING.md and local setup script; verify backup outside private storage before any certificate migration. Publish signed baseline and higher version, test in-app confirmation/download/signature/install/relaunch and preservation of projects. Android consent and relaunch limits apply. Never commit key material. Until then debug APKs may conflict; stable update claims are prohibited.
+Permanent signing configured; signed builds 13 and 14 published and user confirmed in-app update. Preserve pinned signing identity, never commit key material, and continue signed-release testing. Android consent and relaunch limits apply.
 
 ## Delivery policy
 For each code milestone: inspect current APIs and repository, implement bounded scope, add tests, commit, verify exact-commit CI, provide actual artifact, run device acceptance. Separate implemented/compiled/device-tested statuses. Keep earlier APIs and stored projects compatible; version migrations explicitly. No fabricated performance claims or successful builds. No cosmetic rewrite until MVP unless necessary for access or accessibility.

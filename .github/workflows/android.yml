@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
   apk:
     runs-on: ubuntu-latest
     env:
@@ -51,7 +57,7 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           if [ -z "$KEY_B64" ]; then
-            if [ "$PUBLISH" = "true" ]; then echo "Stable signing secrets required"; exit 1; fi
+            if [ "$PUBLISH" = "true" ] || [ "$GITHUB_EVENT_NAME" = "push" ]; then echo "Stable signing secrets required"; exit 1; fi
             echo "Using runner debug key; not suitable for published updates"
             exit 0
           fi
@@ -83,8 +89,11 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: apk
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    needs: [apk, core]
+    concurrency:
+      group: veyra-publish-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -98,5 +107,7 @@ jobs:
           name: veyra-studio-arm64-debug
       - name: Publish versioned APK
         run: |
+          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [[ "$latest" =~ ^build-([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -ge "$CODE" ]; then echo "Newer or equal release already published"; exit 0; fi
           mv app-debug.apk veyra-studio-arm64.apk
           gh release create "build-$CODE" veyra-studio-arm64.apk --target "$GITHUB_SHA" --title "Veyra Studio 0.1.$CODE" --notes "Development build. Android ARM64. Install over a compatible, identically signed version." --latest
