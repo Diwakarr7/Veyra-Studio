@@ -101,3 +101,5 @@ Build 34 and 35 CI passed. Integrate pinned AndroidX Media3 Transformer/effect 1
 
 ### 5E.1 Ordered GPU compositor foundation
 Rust layer planning follows timeline track order bottom-to-top. Add validated 2D style (normalized position, independent scale, clockwise rotation, opacity; normal/add blending), aspect-correct transform matrix and opaque-reference blend tests. Reusable RGBA Vulkan/wgpu pipeline draws ordered textures to an offscreen target with GPU blending; 3-layer synthetic pixel test checks transform and blending, accessible in Settings. Naga host WGSL validation added. No live multilayer decode, persistent clip transform properties, user editing controls or export compositor wiring yet. Existing single-track preview/export unchanged. Device pixel test pending; CI only.
+
+Build 36 Android packaging failed at checkDebugAarMetadata: AndroidX disabled. Enabled android.useAndroidX in project Gradle properties; revalidation pending. Rust tests and native compilation passed on build 36.
