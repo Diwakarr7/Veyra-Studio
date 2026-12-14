@@ -153,3 +153,6 @@ Build 51 failed Kotlin compilation due to ProjectStore accessibility URI signatu
 
 ### 7A.4.5F Final activity migration
 Build 53 passed Android and Rust CI, including Kotlin PlaybackController and corrected URI contract. Replace MainActivity.java with MainActivity.kt, retain activity class/manifest, existing View-based UI, project/session/preferences, timeline commands, transforms, source picker, diagnostics, backups, export dialogs and controller delegates. Three remaining native methods become instance JNI receivers. No Java application sources remain; platform Android APIs are still used via Kotlin. CI then consolidated signed device acceptance required before declaring migration runtime-verified. No Compose redesign yet. 
+
+### 7A.4.6 Consolidated device acceptance gate
+Build 54 passed Rust core and Android APK CI. Publish signed ARM64 acceptance build with unchanged application sources. Verify update/install, project restoration, media import, source preview and seek/pause/resume, timeline editing and playback, two-layer preview, single-track audio MP4 and silent composite MP4 export/save. Record failures and audio drift; no runtime pass claimed before device evidence. Next engineering phase: shared Rust transport clock and native audio pipeline.
