@@ -78,3 +78,15 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JN
   c.save(path)?;Ok(serde_json::json!({"added":added}))
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUpload(env:JNIEnv,_class:JClass,w:i32,h:i32,rotation:i32,standard:i32,range:i32,y:jni::objects::JByteArray,u:jni::objects::JByteArray,v:jni::objects::JByteArray)->jstring{
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+  if w<=0||h<=0||i64::from(w)*i64::from(h)>8_294_400{return Err("invalid frame size".into());}
+  let planes=[env.convert_byte_array(&y).map_err(|e|e.to_string())?,env.convert_byte_array(&u).map_err(|e|e.to_string())?,env.convert_byte_array(&v).map_err(|e|e.to_string())?];
+  surface::upload(w as u32,h as u32,rotation as u32,standard as u32,range as u32,planes)
+ }));
+ let message=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"Video upload panicked".into()};env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClear(_env:JNIEnv,_class:JClass){surface::clear_video();}
