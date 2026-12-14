@@ -187,3 +187,35 @@ pub fn live_plan<'a>(p:&'a Project,media:&[Media])->Result<LivePlan<'a>>{
   h.apply(&mut p,&m,Command::AddTrack{name:"third".into()}).unwrap();h.apply(&mut p,&m,Command::Append{track:2,uri:m[0].uri.clone()}).unwrap();assert!(live_plan(&p,&m).is_err());
  }
 }
+
+/// Offline video-only export plan, using the same ordered layer semantics as live preview.
+/// Audio is deliberately not silently dropped: the caller must explicitly request video-only.
+#[derive(Serialize)]
+pub struct CompositeExportPlan<'a>{
+ pub composition:LivePlan<'a>,pub output_width:u32,pub output_height:u32,
+ pub frame_count:u64,pub duration_us:u64,pub audio_included:bool,
+}
+pub fn composite_export_plan<'a>(p:&'a Project,media:&[Media],width:u32,height:u32,video_only:bool)->Result<CompositeExportPlan<'a>>{
+ if !video_only{return Err("composite audio export is not implemented");}
+ if !(2..=1920).contains(&width)||!(2..=1920).contains(&height)||width%2!=0||height%2!=0||u64::from(width)*u64::from(height)>2_073_600{return Err("composite export requires even dimensions up to 1080p pixels");}
+ // The initial encoder slice is deliberately bounded; longer exports need resource benchmarks.
+ let composition=live_plan(p,media)?;
+ if composition.duration_us>600_000_000{return Err("initial composite export supports up to 10 minutes");}
+ Ok(CompositeExportPlan{frame_count:composition.duration_frames,duration_us:composition.duration_us,composition,output_width:width,output_height:height,audio_included:false})
+}
+#[cfg(test)]mod composite_export_tests{
+ use super::*;
+ #[test]fn export_preserves_gaps_and_transforms(){
+  let mut p=Project::new("export".into());
+  let m=vec![Media{uri:"content://v".into(),name:"v".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10000),width:Some(1280),height:Some(720),rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}];
+  let mut h=TimelineHistory::default();
+  h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();
+  h.apply(&mut p,&m,Command::Move{id:1,track:0,start:30}).unwrap();
+  let style=crate::compositor::Style{opacity:0.5,scale_x:0.4,scale_y:0.4,..Default::default()};
+  h.apply(&mut p,&m,Command::SetStyle{id:1,style}).unwrap();
+  let plan=composite_export_plan(&p,&m,1280,720,true).unwrap();
+  assert_eq!(plan.frame_count,330);assert_eq!(plan.duration_us,11_000_000);assert_eq!(plan.composition.clips[0].start,30);assert_eq!(plan.composition.clips[0].style,style);
+  assert!(composite_export_plan(&p,&m,1280,720,false).is_err());
+  assert!(composite_export_plan(&p,&m,1279,720,true).is_err());
+ }
+}

@@ -188,3 +188,16 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite
  let message=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"Live composition upload panicked".into()};
  env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositeExportPlan(mut env:JNIEnv,_class:JClass,path:JString,id:i64,width:i32,height:i32,video_only:jni::sys::jboolean)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+  let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;
+  let c=veyra_core::projects::Catalog::load(std::path::Path::new(&path))?;
+  let e=c.entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
+  Ok(serde_json::to_value(veyra_core::timeline::composite_export_plan(&e.project,&e.media,u32::try_from(width)?,u32::try_from(height)?,video_only!=0)?)?)
+ })();
+ let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
+ env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
