@@ -65,6 +65,25 @@ class PlaybackSession(@JvmField val uri: String) {
             check(); target.showFrame(mapped); lastSource = source; return@withLock
         }
     }
+    fun awaitRunning() = lock.withLock {
+        check(); while (paused) { waitForChange(100); check() }
+    }
+    fun offerComposite(frame: CompositeFrame, target: VulkanPreview, paced: Boolean) = lock.withLock {
+        var pendingSince = System.nanoTime()
+        while (true) {
+            check()
+            if (paused) { waitForChange(100); pendingSince = System.nanoTime(); continue }
+            if (clockRevision != revision) { nativeResetClock(); clockRevision = revision; pendingSince = System.nanoTime() }
+            check(!target.failed()) { "Preview surface unavailable" }
+            if (target.pending()) {
+                check(System.nanoTime() - pendingSince <= 2_000_000_000L) { "Composition presentation timed out" }
+                waitForChange(2); continue
+            }
+            val delay = if (paced) nativeDelayNs(frame.pts, System.nanoTime()) else 0L
+            if (delay > 0) { waitForChange((delay/1_000_000).coerceIn(1,10)); continue }
+            check(); target.showComposite(frame); return@withLock
+        }
+    }
     fun drain(target: VulkanPreview) = lock.withLock {
         var since = System.nanoTime()
         while (target.pending() && !target.failed()) {

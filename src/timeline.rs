@@ -148,3 +148,42 @@ pub fn layer_plan<'a>(p:&'a Project,media:&[Media],frame:u64)->Result<LayerPlan<
   let old:Project=serde_json::from_value(raw).unwrap();assert_eq!(old.tracks[0].clips[0].style,Default::default());
  }
 }
+
+pub const LIVE_LAYER_LIMIT:usize=2;
+#[derive(Serialize)]
+pub struct LiveClip<'a>{pub id:u64,pub track:usize,pub uri:&'a str,pub start:u64,pub duration:u64,pub source_in:u64,pub style:crate::compositor::Style}
+#[derive(Serialize)]
+pub struct LivePlan<'a>{pub width:u32,pub height:u32,pub fps_num:u32,pub fps_den:u32,pub duration_frames:u64,pub duration_us:u64,pub clips:Vec<LiveClip<'a>>}
+/// Immutable plan for a bounded, silent, two-decoder preview. Gaps render black.
+pub fn live_plan<'a>(p:&'a Project,media:&[Media])->Result<LivePlan<'a>>{
+ validate(p,media)?;
+ if p.width>7680||p.height>7680||u64::from(p.fps_num)>60*u64::from(p.fps_den)||p.fps_num<p.fps_den{return Err("live composition supports 1–60 FPS and up to 7680 pixel canvas");}
+ let frames=duration(p)?;let us=frame_to_us(p,frames)?;
+ if us==0||us>86_400_000_000{return Err("live composition duration must be within 24 hours");}
+ let mut clips=vec![];let mut events=vec![];
+ for (track,tr) in p.tracks.iter().enumerate(){for c in &tr.clips{
+  let m=media.iter().find(|m|m.uri==c.media).ok_or("missing media")?;
+  if m.mime.starts_with("audio/"){continue;}
+  if !m.mime.starts_with("video/"){return Err("live composition supports video layers only");}
+  if let (Some(w),Some(h))=(m.width,m.height){if w>1920||h>1920||u64::from(w)*u64::from(h)>2_073_600{return Err("live composition currently supports up to 1080p per source");}}
+  let end=c.start.checked_add(c.duration).ok_or("clip end overflow")?;
+  if frame_to_us(p,c.source_in+c.duration)?>i64::MAX as u64{return Err("source timestamp exceeds signed range");}
+  events.push((c.start,1i32));events.push((end,-1i32));
+  clips.push(LiveClip{id:c.id,track,uri:&c.media,start:c.start,duration:c.duration,source_in:c.source_in,style:c.style});
+ }}
+ if clips.is_empty(){return Err("no video layers");}
+ events.sort_unstable();let mut active=0i32;
+ for (_,delta) in events{active+=delta;if active>LIVE_LAYER_LIMIT as i32{return Err("live composition currently supports two overlapping video layers");}}
+ clips.sort_by_key(|c|(c.track,c.start));
+ Ok(LivePlan{width:p.width,height:p.height,fps_num:p.fps_num,fps_den:p.fps_den,duration_frames:frames,duration_us:us,clips})
+}
+#[cfg(test)]mod live_tests{
+ use super::*;
+ #[test]fn two_layers_and_gaps(){
+  let mut p=Project::new("live".into());let m=vec![Media{uri:"content://v".into(),name:"v".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10000),width:Some(1920),height:Some(1080),rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}];
+  let mut h=TimelineHistory::default();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();h.apply(&mut p,&m,Command::Move{id:1,track:0,start:20}).unwrap();
+  h.apply(&mut p,&m,Command::AddTrack{name:"overlay".into()}).unwrap();h.apply(&mut p,&m,Command::Append{track:1,uri:m[0].uri.clone()}).unwrap();
+  let plan=live_plan(&p,&m).unwrap();assert_eq!(plan.clips.len(),2);assert_eq!(plan.clips[0].start,20);assert_eq!(plan.duration_frames,320);
+  h.apply(&mut p,&m,Command::AddTrack{name:"third".into()}).unwrap();h.apply(&mut p,&m,Command::Append{track:2,uri:m[0].uri.clone()}).unwrap();assert!(live_plan(&p,&m).is_err());
+ }
+}

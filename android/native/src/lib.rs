@@ -122,7 +122,8 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env
   let e=c.entries.iter_mut().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
   history.apply(&mut e.project,&e.media,cmd)?;
   let (plan,preview_error)=match veyra_core::timeline::preview_plan(&e.project,&e.media){Ok(p)=>(serde_json::to_value(p)?,None),Err(e)=>(serde_json::Value::Null,Some(e))};
-  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo(),"preview_plan":plan,"preview_error":preview_error});
+  let (live,live_error)=match veyra_core::timeline::live_plan(&e.project,&e.media){Ok(p)=>(serde_json::to_value(p)?,None),Err(e)=>(serde_json::Value::Null,Some(e))};
+  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo(),"preview_plan":plan,"preview_error":preview_error,"live_plan":live,"live_error":live_error});
   if write{c.save(path)?;}
   *slot=Some((p,id,history));Ok(result)
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
@@ -159,4 +160,31 @@ pub extern "system" fn Java_studio_veyra_app_LayerPreview_nativeComposite(mut en
   Ok(Ok(p))=>match env.new_int_array(p.len() as i32){Ok(a)=>{if env.set_int_array_region(&a,0,&p).is_ok(){a.into_raw()}else{std::ptr::null_mut()}},Err(_)=>std::ptr::null_mut()},
   error=>{let message=match error{Ok(Err(e))=>e,_=>"GPU compositor panicked".into()};let _=env.throw_new("java/lang/IllegalStateException",message);std::ptr::null_mut()}
  }
+}
+
+mod live_layers;
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite(mut env:JNIEnv,_class:JClass,w:i32,h:i32,description:JString,planes:jni::objects::JObjectArray)->jstring{
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+  if !(1..=7680).contains(&w)||!(1..=7680).contains(&h){return Err("invalid canvas".into());}
+  let raw=String::from(env.get_string(&description).map_err(|e|e.to_string())?);
+  if raw.len()>8192{return Err("layer metadata too large".into());}
+  let desc:Vec<live_layers::Descriptor>=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+  if desc.len()>veyra_core::timeline::LIVE_LAYER_LIMIT||env.get_array_length(&planes).map_err(|e|e.to_string())?!=3*desc.len()as i32{return Err("invalid layer count".into());}
+  let mut inputs=vec![];
+  for (i,d) in desc.into_iter().enumerate(){
+   let mut data=[Vec::new(),Vec::new(),Vec::new()];
+   for (k,dst) in data.iter_mut().enumerate(){
+    let obj=env.get_object_array_element(&planes,(i*3+k)as i32).map_err(|e|e.to_string())?;
+    let arr=jni::objects::JByteArray::from(obj);
+    if arr.is_null()||env.get_array_length(&arr).map_err(|e|e.to_string())?>2_073_600{return Err("invalid plane size".into());}
+    *dst=env.convert_byte_array(&arr).map_err(|e|e.to_string())?;
+    env.delete_local_ref(arr).map_err(|e|e.to_string())?;
+   }
+   let input=live_layers::Input{desc:d,planes:data};input.validate()?;inputs.push(input);
+  }
+  surface::upload_layers([w as u32,h as u32],&inputs)
+ }));
+ let message=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"Live composition upload panicked".into()};
+ env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
 }

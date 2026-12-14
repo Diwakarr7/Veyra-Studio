@@ -3,6 +3,7 @@ use crate::{Project,timeline};
 use serde::{Deserialize,Serialize};
 pub const MAX_LAYERS:usize=32;
 pub const SHADER:&str=include_str!("compositor.wgsl");
+pub const LIVE_SHADER:&str=include_str!("live_layers.wgsl");
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum Blend{Normal,Add}
@@ -45,5 +46,5 @@ pub fn blend_opaque(dst:[f32;3],src:[f32;4],opacity:f32,mode:Blend)->Result<[f32
  #[test]fn alpha_and_add(){assert_eq!(blend_opaque([1.0,0.0,0.0],[0.0,0.0,1.0,1.0],0.5,Blend::Normal).unwrap(),[0.5,0.0,0.5]);assert_eq!(blend_opaque([1.0,0.0,0.0],[0.0,0.0,1.0,1.0],0.5,Blend::Add).unwrap(),[1.0,0.0,0.5]);}
  #[test]fn invalid(){assert!(Style{opacity:f32::NAN,..Style::default()}.validate().is_err());assert!(Style::default().uniforms([0,10],[10,10]).is_err());}
  #[test]fn order(){let mut p=Project::new("layers".into());p.tracks[0].clips.push(crate::Clip{id:1,media:"content://a".into(),start:0,source_in:0,duration:30,style:Style::default()});p.tracks.push(crate::Track{name:"top".into(),clips:vec![crate::Clip{id:2,media:"content://b".into(),start:5,source_in:10,duration:10,style:Style::default()}]});let a=active_layers(&p,6).unwrap();assert_eq!(a.iter().map(|s|s.id).collect::<Vec<_>>(),[1,2]);assert_eq!(a[1].source_frame,11);assert_eq!(active_layers(&p,15).unwrap().len(),1);}
- #[test]fn wgsl_validation(){let module=naga::front::wgsl::parse_str(SHADER).expect("valid WGSL");naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::empty()).validate(&module).expect("valid shader");}
+ #[test]fn wgsl_validation(){for shader in [SHADER,LIVE_SHADER]{let module=naga::front::wgsl::parse_str(shader).expect("valid WGSL");naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::empty()).validate(&module).expect("valid shader");}}
 }

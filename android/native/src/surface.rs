@@ -14,7 +14,7 @@ impl Drop for Window{fn drop(&mut self){unsafe{ANativeWindow_release(self.0.as_p
 struct Preview {
  // Drop surface before releasing its native window.
  surface:wgpu::Surface<'static>,
- video:Option<Video>,video_pipeline:wgpu::RenderPipeline,video_layout:wgpu::BindGroupLayout,
+ layers:Option<super::live_layers::Renderer>,video:Option<Video>,video_pipeline:wgpu::RenderPipeline,video_layout:wgpu::BindGroupLayout,
  pipeline:wgpu::RenderPipeline,queue:wgpu::Queue,device:wgpu::Device,
  config:wgpu::SurfaceConfiguration,start:Instant,frames:u64,max_dimension:u32,
  _instance:wgpu::Instance,_window:Window,
@@ -67,7 +67,7 @@ impl Preview {
   let video_pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("YUV preview"),layout:None,vertex:wgpu::VertexState{module:&video_shader,entry_point:"vs",buffers:&[]},fragment:Some(wgpu::FragmentState{module:&video_shader,entry_point:"fs",targets:&[Some(wgpu::ColorTargetState{format:config.format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
   let video_layout=video_pipeline.get_bind_group_layout(0);
   if let Some(e)=device.pop_error_scope().await{return Err(e.to_string());}
-  Ok(Self{surface,video:None,video_pipeline,video_layout,pipeline,queue,device,config,start:Instant::now(),frames:0,max_dimension,_instance:instance,_window:window})
+  Ok(Self{surface,layers:None,video:None,video_pipeline,video_layout,pipeline,queue,device,config,start:Instant::now(),frames:0,max_dimension,_instance:instance,_window:window})
  }
  fn frame(&mut self,w:u32,h:u32)->Result<u64,String>{
   if w==0||h==0{return Ok(self.frames);}
@@ -82,8 +82,8 @@ impl Preview {
   let view=output.texture.create_view(&Default::default());
   let mut encoder=self.device.create_command_encoder(&Default::default());
   let t=self.start.elapsed().as_secs_f64();
-  {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("Live surface"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.08,g:0.08,b:0.1,a:1.}),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
-   if let Some(video)=&self.video{
+  {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("Live surface"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(if self.layers.is_some(){wgpu::Color::BLACK}else{wgpu::Color{r:0.08,g:0.08,b:0.1,a:1.}}),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+   if let Some(layers)=&self.layers{layers.draw(&mut pass,w,h);}else if let Some(video)=&self.video{
     pass.set_pipeline(&self.video_pipeline);pass.set_bind_group(0,&video.bind,&[]);
     let aspect=if video.rotation==90||video.rotation==270{video.h as f32/video.w as f32}else{video.w as f32/video.h as f32};
     let vw=(h as f32*aspect).min(w as f32);let vh=vw/aspect;
@@ -127,11 +127,12 @@ struct Out { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
  if params.w==1u{rgb=select(rgb/12.92,pow((rgb+0.055)/1.055,vec3<f32>(2.4)),rgb>vec3<f32>(0.04045));}
  return vec4<f32>(rgb,1.0);
 }"#;
-pub fn clear_video(){if let Some(p)=PREVIEW.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){p.video=None;}}
+pub fn clear_video(){if let Some(p)=PREVIEW.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){p.video=None;p.layers=None;}}
 pub fn upload(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[Vec<u8>;3])->Result<(),String>{upload_ref(w,h,rotation,standard,range,[&planes[0],&planes[1],&planes[2]])}
 pub fn upload_ref(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[&[u8];3])->Result<(),String>{
  let mut guard=PREVIEW.lock().map_err(|_|"preview lock poisoned")?;
  let p=guard.as_mut().ok_or("preview not initialized")?;
+ p.layers=None;
  if w==0||h==0||w>p.max_dimension||h>p.max_dimension||u64::from(w)*u64::from(h)>8_294_400{return Err("invalid video dimensions".into());}
  let sizes=[(w,h),((w+1)/2,(h+1)/2),((w+1)/2,(h+1)/2)];
  for (i,(a,b)) in sizes.iter().copied().enumerate(){if planes[i].len()!=a as usize*b as usize{return Err("invalid plane length".into());}}
@@ -152,4 +153,17 @@ pub fn upload_ref(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[&[u8];
  wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&views[0])},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&views[1])},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&views[2])},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&sampler)},wgpu::BindGroupEntry{binding:4,resource:params.as_entire_binding()}]});
  if let Some(e)=pollster::block_on(p.device.pop_error_scope()){return Err(e.to_string());}
  p.video=Some(Video{w,h,rotation,bind,_planes:textures,_params:params});Ok(())
+}
+
+pub fn upload_layers(canvas:[u32;2],inputs:&[super::live_layers::Input])->Result<(),String>{
+ let mut guard=PREVIEW.lock().map_err(|_|"preview lock poisoned")?;
+ let p=guard.as_mut().ok_or("preview not initialized")?;
+ p.device.push_error_scope(wgpu::ErrorFilter::Validation);
+ let result=(||->Result<(),String>{
+  if p.layers.is_none(){p.layers=Some(super::live_layers::Renderer::new(&p.device,p.config.format));}
+  p.layers.as_mut().ok_or("layer renderer unavailable")?.update(&p.device,&p.queue,canvas,inputs)
+ })();
+ if let Some(e)=pollster::block_on(p.device.pop_error_scope()){p.layers=None;return Err(e.to_string());}
+ if result.is_err(){p.layers=None;}else{p.video=None;}
+ result
 }
