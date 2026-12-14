@@ -178,3 +178,6 @@ Introduce catalog-wide ProjectSession with Arc immutable snapshots, checked revi
 
 ### 1A.2A — Persistence primitives
 Add bounded coalescing snapshot queue (450 ms debounce, 2 s maximum delay), serialized revision-aware writer, atomic recovery snapshot before main catalog replacement, fail-closed recovery, save acknowledgements and host interruption/coalescing tests. Existing catalog JSON unchanged. No actual background thread or JNI wiring yet; exclusive ownership required before integration. Unjournaled edits may be lost on sudden process death. Journal is full snapshot, not per-command WAL. Internal CI only.
+
+### 1A.2B — Background persistence worker
+Add dedicated serialized worker thread, bounded coalescing queue, async submit/flush request, revision status, timed flush barrier, error reporting and retry. Disk writes outside queue/session locks. Explicit flush before shutdown; shutdown/join must run off UI thread. Tests for latest revision durability and failed-path recovery. Still isolated from Android; legacy writer must be retired atomically at integration. Internal CI only.

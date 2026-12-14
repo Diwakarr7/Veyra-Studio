@@ -123,6 +123,111 @@ pub fn acknowledge_save(session:&mut ProjectSession,revision:u64)->io::Result<()
     session.acknowledge(revision)
 }
 
+
+/// Worker status is bounded and polled by the session owner. Errors are retained
+/// until a successful save; no disk I/O happens under the queue mutex.
+#[derive(Clone,Debug,Default)]
+pub struct SaveStatus {
+    pub persisted_revision:u64,
+    pub last_error:Option<String>,
+    pub busy:bool,
+}
+use std::sync::{Arc,Mutex,Condvar};
+use std::thread::{self,JoinHandle};
+
+#[derive(Default)]
+struct WorkerState {
+    queue:PendingSave,
+    status:SaveStatus,
+    flush:bool,
+    stop:bool,
+}
+type Shared=Arc<(Mutex<WorkerState>,Condvar)>;
+
+/// One worker per path. Caller must exclusively own the catalog and must not
+/// mix snapshots from separate sessions. Explicit flush waits are for non-UI threads.
+pub struct PersistenceWorker {
+    shared:Shared,
+    thread:Option<JoinHandle<()>>,
+}
+impl PersistenceWorker {
+    pub fn start(path:PathBuf)->io::Result<Self> {
+        let shared:Shared=Arc::new((Mutex::new(WorkerState::default()),Condvar::new()));
+        let state=Arc::clone(&shared);
+        let thread=thread::Builder::new().name("veyra-persistence".into()).spawn(move||{
+            let mut writer=SnapshotWriter::new(path);
+            let (lock,cv)=&*state;
+            loop {
+                let snapshot={
+                    let mut s=lock.lock().unwrap();
+                    loop {
+                        if s.stop {return;}
+                        let force=s.flush;
+                        if let Some(snapshot)=s.queue.take(Instant::now(),force){
+                            s.flush=false;s.status.busy=true;break snapshot;
+                        }
+                        s.flush=false;
+                        let (next,_)=cv.wait_timeout(s,Duration::from_millis(50)).unwrap();
+                        s=next;
+                    }
+                };
+                let result=writer.save(&snapshot);
+                let mut s=lock.lock().unwrap();
+                s.status.busy=false;
+                match result {
+                    Ok(revision)=>{s.status.persisted_revision=revision;s.status.last_error=None;}
+                    Err(e)=>{s.status.last_error=Some(e.to_string());s.queue.retry(snapshot,Instant::now());s.flush=false;}
+                }
+                cv.notify_all();
+            }
+        })?;
+        Ok(Self{shared,thread:Some(thread)})
+    }
+    pub fn submit(&self,snapshot:SessionSnapshot)->bool {
+        let (lock,cv)=&*self.shared;
+        let mut s=lock.lock().unwrap();
+        if s.stop{return false;}
+        let accepted=s.queue.submit(snapshot,Instant::now());
+        if accepted{cv.notify_all();}
+        accepted
+    }
+    pub fn status(&self)->SaveStatus {self.shared.0.lock().unwrap().status.clone()}
+    pub fn request_flush(&self){
+        let (lock,cv)=&*self.shared;
+        let mut s=lock.lock().unwrap();s.flush=true;cv.notify_all();
+    }
+    /// Wait for at least the requested revision, without holding any session lock.
+    /// Timeout is not cancellation; the worker can finish later.
+    pub fn flush(&self,revision:u64,timeout:Duration)->io::Result<()> {
+        let (lock,cv)=&*self.shared;
+        let mut s=lock.lock().unwrap();
+        let start=Instant::now();
+        if s.status.persisted_revision>=revision{return Ok(());}
+        if s.queue.highest.map_or(true,|r|r<revision){return Err(invalid("revision not submitted"));}
+        s.flush=true;cv.notify_all();
+        loop {
+            if s.status.persisted_revision>=revision{return Ok(());}
+            if s.stop{return Err(io::Error::new(io::ErrorKind::BrokenPipe,"worker stopped"));}
+            let remaining=timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,s.status.last_error.clone().unwrap_or_else(||"save timed out".into())));}
+            let (next,_)=cv.wait_timeout(s,remaining).unwrap();s=next;
+        }
+    }
+    /// Must be called off UI thread; an in-flight filesystem call may block.
+    /// Explicitly flush before shutdown. Drop is not a durability guarantee.
+    pub fn shutdown(mut self)->io::Result<()> {
+        self.stop_and_join()
+    }
+    fn stop_and_join(&mut self)->io::Result<()> {
+        {let (lock,cv)=&*self.shared;let mut s=lock.lock().unwrap();s.stop=true;cv.notify_all();}
+        if let Some(thread)=self.thread.take(){thread.join().map_err(|_|io::Error::other("persistence worker panicked"))?;}
+        Ok(())
+    }
+}
+impl Drop for PersistenceWorker {
+    fn drop(&mut self){let _=self.stop_and_join();}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +273,31 @@ mod tests {
         let dir=Dir::new();let path=dir.path();
         fs::write(side(&path,".recovery"),b"bad").unwrap();
         assert!(recover(&path).is_err());assert!(side(&path,".recovery").exists());
+    }
+    #[test]fn worker_flushes_latest_and_acknowledges(){
+        let dir=Dir::new();let path=dir.path();
+        let mut s=ProjectSession::new(Catalog::default()).unwrap();
+        let w=PersistenceWorker::start(path.clone()).unwrap();
+        add(&mut s,"first");assert!(w.submit(s.snapshot()));
+        add(&mut s,"second");assert!(w.submit(s.snapshot()));
+        w.flush(2,Duration::from_secs(5)).unwrap();
+        acknowledge_save(&mut s,w.status().persisted_revision).unwrap();
+        assert!(!s.dirty());assert!(w.flush(3,Duration::from_secs(1)).is_err());
+        w.shutdown().unwrap();
+        assert_eq!(recover(&path).unwrap().entries.len(),2);
+    }
+    #[test]fn worker_reports_failure_and_recovers(){
+        let dir=Dir::new();let parent=dir.0.join("missing");let path=parent.join("catalog.json");
+        let mut s=ProjectSession::new(Catalog::default()).unwrap();
+        let w=PersistenceWorker::start(path.clone()).unwrap();
+        add(&mut s,"first");w.submit(s.snapshot());
+        assert!(w.flush(1,Duration::from_millis(600)).is_err());
+        assert!(w.status().last_error.is_some());
+        fs::create_dir(&parent).unwrap();
+        w.flush(1,Duration::from_secs(5)).unwrap();
+        assert!(w.status().last_error.is_none());
+        w.shutdown().unwrap();
+        assert_eq!(recover(&path).unwrap().entries.len(),1);
     }
     #[test]fn debounce_flush_retry_and_max_delay(){
         let mut s=ProjectSession::new(Catalog::default()).unwrap();
