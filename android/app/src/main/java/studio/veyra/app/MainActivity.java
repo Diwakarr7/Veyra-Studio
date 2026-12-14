@@ -91,6 +91,7 @@ public final class MainActivity extends Activity {
  private org.json.JSONArray activePlan;
  private PlaybackSession playbackSession;
  private boolean scrubbing=false;
+ private boolean scrubWasPlaying=false;
  private long playbackPositionUs=0;
  private SeekBar playbackSeek;
  private TextView playbackTime;
@@ -100,7 +101,7 @@ public final class MainActivity extends Activity {
  private void updatePlaybackUi(){
   if(livePreview==null||playbackSeek==null)return;
   long p=livePreview.position();if(p>=0)playbackPositionUs=p;syncAudio(p);if(audioStatus!=null)audioStatus.setText(liveComposition!=null?"Composite preview · audio not mixed yet":audioPreview==null?"Audio idle":audioPreview.getStatus());
-  playbackTime.setText(timeText(playbackPositionUs)+" / "+timeText(playbackDurationUs)+(videoPlaying?" · Playing":" · Paused"));
+  if(!scrubbing)playbackTime.setText(timeText(playbackPositionUs)+" / "+timeText(playbackDurationUs)+(videoPlaying?" · Playing":" · Paused"));
   if(playbackDurationUs>0&&!scrubbing)playbackSeek.setProgress((int)Math.min(1000,Math.max(0,playbackPositionUs*1000.0/playbackDurationUs)));
  }
  private void stopPlayback(){
@@ -112,27 +113,28 @@ public final class MainActivity extends Activity {
  }
  private void pausePlayback(){
   if(audioPreview!=null)audioPreview.pause();
+  if(livePreview!=null)livePreview.holdPresentation(true);
   if(playbackSession!=null&&videoPlaying)playbackSession.pause();
   videoPlaying=false;if(livePreview!=null)livePreview.setPlaying(false);
   playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();
  }
  private void resumePlayback(String uri){
   if(playbackSession!=null&&uri.equals(playbackSession.uri)&&!playbackSession.cancel.get()){
-   playbackSession.resume();videoPlaying=true;if(livePreview!=null)livePreview.setPlaying(true);
+   if(audioPreview!=null)audioPreview.resumeAlignment();if(livePreview!=null)livePreview.holdPresentation(false);playbackSession.resume();videoPlaying=true;if(livePreview!=null)livePreview.setPlaying(true);
    playbackUi.removeCallbacks(playbackTicker);playbackUi.post(playbackTicker);return;
   }
   startPlayback(uri,playbackDurationUs>0&&playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);
  }
- private final Runnable playbackTicker=new Runnable(){public void run(){updatePlaybackUi();if(videoPlaying)playbackUi.postDelayed(this,100);}};
+ private final Runnable playbackTicker=new Runnable(){public void run(){updatePlaybackUi();if(videoPlaying)playbackUi.postDelayed(this,50);}};
  private void playbackControls(){
   playbackTime=label("00:00 / 00:00 · Paused",14,colors[3]);body.addView(playbackTime);
   playbackSeek=new SeekBar(this);playbackSeek.setMax(1000);body.addView(playbackSeek);
   playbackSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onProgressChanged(SeekBar bar,int progress,boolean user){}
-   public void onStartTrackingTouch(SeekBar bar){scrubbing=true;}
-   public void onStopTrackingTouch(SeekBar bar){scrubbing=false;if(liveComposition!=null){long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startComposite(liveComposition,Math.min(seek,Math.max(0,playbackDurationUs-1)),videoPlaying);return;}if(timelineMode&&activePlan!=null){long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startTimeline(activePlan,Math.min(seek,Math.max(0,playbackDurationUs-1)),videoPlaying);return;}String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
+   public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user&&playbackDurationUs>0&&playbackTime!=null){long desired=(long)(playbackDurationUs*(progress/1000.0));playbackTime.setText(timeText(desired)+" / "+timeText(playbackDurationUs)+" · Seeking");}}
+   public void onStartTrackingTouch(SeekBar bar){scrubWasPlaying=videoPlaying;pausePlayback();scrubbing=true;}
+   public void onStopTrackingTouch(SeekBar bar){boolean resume=scrubWasPlaying;scrubbing=false;if(liveComposition!=null){long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startComposite(liveComposition,Math.min(seek,Math.max(0,playbackDurationUs-1)),resume);return;}if(timelineMode&&activePlan!=null){long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startTimeline(activePlan,Math.min(seek,Math.max(0,playbackDurationUs-1)),resume);return;}String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),resume);}
   });
-  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{if(liveComposition!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startComposite(liveComposition,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}if(timelineMode&&activePlan!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startTimeline(activePlan,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
+  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{if(liveComposition!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){if(audioPreview!=null)audioPreview.resumeAlignment();livePreview.holdPresentation(false);playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startComposite(liveComposition,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}if(timelineMode&&activePlan!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){if(audioPreview!=null)audioPreview.resumeAlignment();livePreview.holdPresentation(false);playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startTimeline(activePlan,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
   row.addView(action("Pause",false,this::pausePlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
   Switch nativeDecoder=new Switch(this);nativeDecoder.setText("Experimental Rust NDK decoder (off = compatibility)");nativeDecoder.setTextColor(colors[2]);nativeDecoder.setChecked(experimentalNative());nativeDecoder.setOnCheckedChangeListener((b,on)->{stopPlayback();getSharedPreferences("decoder_policy",MODE_PRIVATE).edit().putBoolean("native",on).apply();Toast.makeText(this,"Decoder changed. Press Play to restart.",Toast.LENGTH_SHORT).show();});body.addView(nativeDecoder);
   audioStatus=label("Audio idle",13,colors[3]);body.addView(audioStatus);Switch mute=new Switch(this);mute.setText("Mute preview audio");mute.setTextColor(colors[2]);mute.setChecked(audioMuted);mute.setOnCheckedChangeListener((b,c)->{audioMuted=c;if(audioPreview!=null)audioPreview.gain(audioGain,audioMuted);});body.addView(mute);
@@ -145,7 +147,7 @@ public final class MainActivity extends Activity {
   if(decodeCancel!=null)decodeCancel.set(true);
   final long token=++previewRequest;final PlaybackSession session=new PlaybackSession(uri);final boolean useNative=experimentalNative();
   playbackSession=play?session:null;decodeCancel=session.cancel;
-  videoPlaying=play;target.clearFrame();target.setPlaying(play);playbackPositionUs=seekUs;playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
+  videoPlaying=play;target.clearFrame();target.setPlaying(play);playbackPositionUs=seekUs;if(play&&playbackDurationUs>seekUs)audio().prepare(uri,"source:"+uri,seekUs,playbackDurationUs);playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
   DECODE_EXEC.execute(()->{
    if(session.cancel.get())return;
    DECODE_BUSY.set(true);
@@ -636,6 +638,7 @@ public final class MainActivity extends Activity {
   final long token=++previewRequest;final PlaybackSession session=new PlaybackSession("timeline");final boolean useNative=experimentalNative();
   timelineMode=true;activePlan=plan;liveComposition=null;playbackDurationUs=plan.optJSONObject(plan.length()-1).optLong("end_us");playbackPositionUs=seek;
   playbackSession=play?session:null;decodeCancel=session.cancel;videoPlaying=play;target.setPlaying(play);target.clearFrame();target.setPlaying(play);
+  if(play){for(int i=0;i<plan.length();i++){JSONObject seg=plan.optJSONObject(i);if(seg==null)continue;long start=seg.optLong("start_us"),end=seg.optLong("end_us");if(seek>=start&&seek<end){long out=seg.optLong("source_out_us");audio().prepare(seg.optString("uri"),"timeline:"+i,Math.min(out-1,seg.optLong("source_in_us")+seek-start),out);break;}}}
   playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
   DECODE_EXEC.execute(()->{
    if(session.cancel.get())return;DECODE_BUSY.set(true);

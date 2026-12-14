@@ -33,16 +33,18 @@ public final class VulkanPreview implements SurfaceHolder.Callback {
  private boolean ready;
  private volatile long presentedPts=-1;
  private volatile boolean playing;
+ private volatile boolean holdPresentation;
  private volatile boolean renderFailed;
  long position(){return presentedPts;}
  boolean failed(){return renderFailed;}
+ void holdPresentation(boolean value){holdPresentation=value;}
  void setPlaying(boolean value){if(value&&!playing){metricFrames=0;metricFirstNs=0;metricLastNs=0;metricUploadNs=0;metricUploads=0;}playing=value;}
  String performanceSummary(){long n=metricFrames,span=metricLastNs-metricFirstNs;return "Presented video frames: "+n+"\nObserved FPS (active segment, approximate): "+(span>0?String.format(java.util.Locale.ROOT,"%.2f",(n-1)*1e9/span):"N/A")+"\nMean upload call ms: "+(metricUploads>0?String.format(java.util.Locale.ROOT,"%.2f",metricUploadNs/1e6/metricUploads):"N/A")+"\nLast presented PTS (µs): "+presentedPts+"\n"+decoderDetail;}
  boolean pending(){Object f=selected;return f!=null&&f!=presented;}
  boolean hasFrame(){return selected!=null;}
  void showFrame(VideoFrame frame){renderFailed=false;selected=frame;}
  void showComposite(CompositeFrame frame){renderFailed=false;selected=frame;}
- void clearFrame(){selected=null;presented=null;presentedPts=-1;playing=false;}
+ void clearFrame(){holdPresentation=false;selected=null;presented=null;presentedPts=-1;playing=false;}
  private static final ScheduledExecutorService WORKER=Executors.newSingleThreadScheduledExecutor();
  private final Handler ui=new Handler(Looper.getMainLooper());
  private final SurfaceView view;
@@ -75,6 +77,7 @@ public final class VulkanPreview implements SurfaceHolder.Callback {
  private void tick(int token,long started,long previous){
   if(token!=generation||!enabled||!available)return;
   long begin=System.nanoTime();
+  if(holdPresentation){WORKER.schedule(()->tick(token,started,previous),10,TimeUnit.MILLISECONDS);return;}
   Object wanted=selected;
   if(wanted!=uploaded){
    if(wanted==null){nativeClear();uploaded=null;}
