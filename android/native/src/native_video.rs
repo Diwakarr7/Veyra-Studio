@@ -76,11 +76,12 @@ impl Decoder{
   let mut c=Rect{left:0,top:0,right:0,bottom:0};ok("image crop",AImage_getCropRect(img.0,&mut c))?;
   let w=c.right.checked_sub(c.left).ok_or("crop overflow")?;let h=c.bottom.checked_sub(c.top).ok_or("crop overflow")?;
   if w<=0||h<=0||c.left<0||c.top<0||c.left%2!=0||c.top%2!=0||i64::from(w)*i64::from(h)>8_294_400{return Err("invalid crop".into());}
-  let mut planes=[Vec::new(),Vec::new(),Vec::new()];
+  // Reclaim only a frame no renderer holds, retaining the newest frames for presentation/reopen.
+  let mut planes={let mut q=FRAMES.lock().unwrap_or_else(|e|e.into_inner());if q.len()>=4{let (_,old)=q.pop_front().unwrap();Arc::try_unwrap(old).map(|f|f.planes).unwrap_or_else(|_|[Vec::new(),Vec::new(),Vec::new()])}else{[Vec::new(),Vec::new(),Vec::new()]}};
   for i in 0..3{let mut ptr=null_mut();let mut len=0;let mut row=0;let mut pixel=0;ok("plane data",AImage_getPlaneData(img.0,i as i32,&mut ptr,&mut len))?;ok("row stride",AImage_getPlaneRowStride(img.0,i as i32,&mut row))?;ok("pixel stride",AImage_getPlanePixelStride(img.0,i as i32,&mut pixel))?;
    if ptr.is_null()||len<=0||row<=0||pixel<=0{return Err("invalid image plane".into());}
    let shift=if i==0{0}else{1};let (pw,ph)=((w+shift)>>shift,(h+shift)>>shift);let x=c.left>>shift;let y=c.top>>shift;
-   planes[i]=veyra_core::video_planes::pack_plane(std::slice::from_raw_parts(ptr,len as usize),row as usize,pixel as usize,x as usize,y as usize,pw as usize,ph as usize).map_err(|e|format!("plane {i}: {e}; row={row}, pixel={pixel}, len={len}, crop={w}x{h}"))?;
+   veyra_core::video_planes::pack_plane_into(std::slice::from_raw_parts(ptr,len as usize),row as usize,pixel as usize,x as usize,y as usize,pw as usize,ph as usize,&mut planes[i]).map_err(|e|format!("plane {i}: {e}; row={row}, pixel={pixel}, len={len}, crop={w}x{h}"))?;
   }
   let standard=if self.standard==0{if h>=720{1}else{2}}else{self.standard};
   if ![1,2,4,6].contains(&standard)||self.transfer==6||self.transfer==7{return Err("unsupported color metadata".into());}

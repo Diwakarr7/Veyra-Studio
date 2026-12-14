@@ -33,7 +33,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
  long position(){return presentedPts;}
  boolean failed(){return renderFailed;}
  void setPlaying(boolean value){if(value&&!playing){metricFrames=0;metricFirstNs=0;metricLastNs=0;metricUploadNs=0;metricUploads=0;}playing=value;}
- String performanceSummary(){long n=metricFrames,span=metricLastNs-metricFirstNs;return "Presented video frames: "+n+"\\nObserved FPS (active segment, approximate): "+(span>0?String.format(java.util.Locale.ROOT,"%.2f",(n-1)*1e9/span):"N/A")+"\\nMean upload call ms: "+(metricUploads>0?String.format(java.util.Locale.ROOT,"%.2f",metricUploadNs/1e6/metricUploads):"N/A")+"\\n"+decoderDetail;}
+ String performanceSummary(){long n=metricFrames,span=metricLastNs-metricFirstNs;return "Presented video frames: "+n+"\nObserved FPS (active segment, approximate): "+(span>0?String.format(java.util.Locale.ROOT,"%.2f",(n-1)*1e9/span):"N/A")+"\nMean upload call ms: "+(metricUploads>0?String.format(java.util.Locale.ROOT,"%.2f",metricUploadNs/1e6/metricUploads):"N/A")+"\n"+decoderDetail;}
  boolean pending(){VideoFrame f=selected;return f!=null&&(f!=uploaded||presentedPts!=f.pts);}
  boolean hasFrame(){return selected!=null;}
  void showFrame(VideoFrame frame){renderFailed=false;selected=frame;}
@@ -82,7 +82,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
   long frames=nativeFrame(width,height);
   if(frames<0){renderFailed=true;message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
   long elapsed=System.nanoTime()-started;
-  if(uploaded!=null&&frames>previous){presentedPts=uploaded.pts;if(playing){long now=System.nanoTime();if(metricFrames==0)metricFirstNs=now;metricLastNs=now;metricFrames++;}message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · "+(playing?"playing":"paused")+" · "+(wanted.nativeId!=0?backend:backend));}else if(frames==1||frames/30>previous/30){
+  if(uploaded!=null&&frames>previous){presentedPts=uploaded.pts;if(playing){long now=System.nanoTime();if(metricFrames==0)metricFirstNs=now;metricLastNs=now;metricFrames++;}message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · "+(playing?"playing":"paused")+" · "+backend);}else if(frames==1||frames/30>previous/30){
    double fps=frames*1e9/Math.max(1,elapsed);
    message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
   }

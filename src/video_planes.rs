@@ -22,17 +22,23 @@ mod tests{
 
 /// Copy a cropped plane from explicit pixel/row strides, including interleaved chroma.
 pub fn pack_plane(src:&[u8],row:usize,pixel:usize,x:usize,y:usize,w:usize,h:usize)->Result<Vec<u8>, &'static str>{
+ let mut out=Vec::new();pack_plane_into(src,row,pixel,x,y,w,h,&mut out)?;Ok(out)
+}
+/// Reuse caller-owned storage after validating geometry.
+pub fn pack_plane_into(src:&[u8],row:usize,pixel:usize,x:usize,y:usize,w:usize,h:usize,out:&mut Vec<u8>)->Result<(), &'static str>{
  if row==0||pixel==0||w==0||h==0||w.checked_mul(h).filter(|&n|n<=MAX_PIXELS).is_none(){return Err("invalid plane geometry");}
  let last_col=x.checked_add(w-1).and_then(|n|n.checked_mul(pixel)).ok_or("overflow")?;
  if last_col>=row{return Err("plane row overflow");}
  let last=y.checked_add(h-1).and_then(|n|n.checked_mul(row)).and_then(|n|n.checked_add(last_col)).ok_or("overflow")?;
  if last>=src.len(){return Err("short plane");}
- let mut out=Vec::with_capacity(w*h);
+ out.clear();out.reserve(w*h);
  for i in 0..h{let start=(y+i)*row+x*pixel;if pixel==1{out.extend_from_slice(&src[start..start+w]);}else{for k in 0..w{out.push(src[start+k*pixel]);}}}
- Ok(out)
+ Ok(())
 }
 #[cfg(test)] mod stride_tests{use super::*;#[test]fn interleaved(){assert_eq!(pack_plane(&[1,9,2,9,0,0,3,9,4,9,0,0],6,2,0,0,2,2).unwrap(),vec![1,2,3,4]);}#[test]fn short_and_overflow(){assert!(pack_plane(&[0;4],4,2,0,0,3,1).is_err());assert!(pack_plane(&[0;4],4,1,0,1,1,1).is_err());assert!(pack_plane(&[],4,1,0,usize::MAX,1,2).is_err());}}
 
 /// Surface mode does not expose a meaningful byte count for ordinary video frames.
 pub fn surface_frame(size:i32,flags:u32,pts:i64,seek:i64)->bool{size>=0&&flags&2==0&&!(flags&4!=0&&size==0)&&pts>=seek}
 #[cfg(test)]mod surface_tests{use super::*;#[test]fn surface_zero_size(){assert!(surface_frame(0,0,100,0));assert!(!surface_frame(0,4,100,0));assert!(!surface_frame(0,2,100,0));assert!(!surface_frame(0,0,99,100));assert!(surface_frame(10,4,100,0));}}
+
+#[cfg(test)] mod reuse_tests{use super::*;#[test]fn reuse_capacity(){let mut b=Vec::with_capacity(64);let cap=b.capacity();pack_plane_into(&[1,2,3,4],2,1,0,0,2,2,&mut b).unwrap();assert_eq!(b,vec![1,2,3,4]);pack_plane_into(&[9,8],2,1,0,0,2,1,&mut b).unwrap();assert_eq!(b,vec![9,8]);assert_eq!(b.capacity(),cap);assert!(pack_plane_into(&[],2,1,0,0,2,1,&mut b).is_err());assert_eq!(b,vec![9,8]);}}

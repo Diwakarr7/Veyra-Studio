@@ -74,3 +74,6 @@ Routine pushes run core tests and Android compilation/signature verification; AP
 Settings > Run engine diagnostics runs core status, hardware inventory and Vulkan pixel test in one action; report excludes pixel array and personal media references. Edit > Decoder diagnostics reports last backend reason and approximate active-segment presentation FPS and upload call latency; share via Android chooser. These are observational metrics, not GPU execution time or dropped-frame counts. Physical decoder acceptance remains required before deeper optimization.
 
 A main push explicitly marked `[device-test]` may also publish a consolidated signed milestone after successful CI. Unmarked pushes do not publish. This provides a controlled release path when workflow dispatch is unavailable.
+
+### 7A.3 preparatory internal batch
+Added reusable checked plane packing and reclaim oldest native frame allocation only when uniquely owned; newest frame references remain available for surface recreation. Four-frame store bound unchanged. Host tests cover allocation reuse and invalid input preservation. No frame dropping or adaptive preview changes until native playback is measured on the reference tablet. Fix diagnostics report line breaks. No new device release for this internal commit.
