@@ -77,3 +77,6 @@ A main push explicitly marked `[device-test]` may also publish a consolidated si
 
 ### 7A.3 preparatory internal batch
 Added reusable checked plane packing and reclaim oldest native frame allocation only when uniquely owned; newest frame references remain available for surface recreation. Four-frame store bound unchanged. Host tests cover allocation reuse and invalid input preservation. No frame dropping or adaptive preview changes until native playback is measured on the reference tablet. Fix diagnostics report line breaks. No new device release for this internal commit.
+
+### Phase 7A.2.2 — Qualcomm linear YUV compatibility
+Build 28 tablet: core and 256x128 Vulkan pixel test passed (2.073438 ms); 720p HEVC fallback 30 FPS, 1.02 ms mean upload call, 236 presented frames. Native failure c2.qti.hevc.decoder: format 2141391876 (0x7fa30c04), three planes. Allow only this known linear vendor format for Qualcomm codec names, require accessible three planes and valid byte luma/matching chroma strides; reject compressed/10-bit and unknown formats, keep bounds checks and Java fallback. Device verification of actual plane access, colors, playback and seeking pending. Include internal buffer reuse changes in this device-test milestone. No claim of native success yet.

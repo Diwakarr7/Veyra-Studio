@@ -42,3 +42,10 @@ pub fn surface_frame(size:i32,flags:u32,pts:i64,seek:i64)->bool{size>=0&&flags&2
 #[cfg(test)]mod surface_tests{use super::*;#[test]fn surface_zero_size(){assert!(surface_frame(0,0,100,0));assert!(!surface_frame(0,4,100,0));assert!(!surface_frame(0,2,100,0));assert!(!surface_frame(0,0,99,100));assert!(surface_frame(10,4,100,0));}}
 
 #[cfg(test)] mod reuse_tests{use super::*;#[test]fn reuse_capacity(){let mut b=Vec::with_capacity(64);let cap=b.capacity();pack_plane_into(&[1,2,3,4],2,1,0,0,2,2,&mut b).unwrap();assert_eq!(b,vec![1,2,3,4]);pack_plane_into(&[9,8],2,1,0,0,2,1,&mut b).unwrap();assert_eq!(b,vec![9,8]);assert_eq!(b.capacity(),cap);assert!(pack_plane_into(&[],2,1,0,0,2,1,&mut b).is_err());assert_eq!(b,vec![9,8]);}}
+
+/// Only accept known linear 8-bit formats with three accessible Y/U/V planes.
+/// Vendor format support remains conditional on successful NDK plane access.
+pub fn supported_image_format(format:i32,count:i32,qualcomm:bool)->bool{count==3&&(format==35||(qualcomm&&format==0x7fa30c04))}
+/// Flexible 4:2:0 must have byte luma and matching chroma layout.
+pub fn valid_yuv_strides(rows:[i32;3],pixels:[i32;3])->bool{rows.iter().all(|&n|n>0)&&pixels[0]==1&&[1,2].contains(&pixels[1])&&pixels[1]==pixels[2]&&rows[1]==rows[2]}
+#[cfg(test)]mod vendor_tests{use super::*;#[test]fn whitelist(){assert!(supported_image_format(35,3,false));assert!(supported_image_format(0x7fa30c04,3,true));assert!(!supported_image_format(0x7fa30c04,3,false));assert!(!supported_image_format(0x7fa30c06,3,true));assert!(!supported_image_format(0x7fa30c0a,3,true));assert!(!supported_image_format(35,2,true));}#[test]fn layouts(){assert!(valid_yuv_strides([1280,1280,1280],[1,2,2]));assert!(valid_yuv_strides([1280,640,640],[1,1,1]));assert!(!valid_yuv_strides([1280,1280,1280],[1,4,4]));assert!(!valid_yuv_strides([1280,640,641],[1,1,1]));}}

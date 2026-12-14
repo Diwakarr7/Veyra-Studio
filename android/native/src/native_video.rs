@@ -39,7 +39,7 @@ fn ok(stage:&str,n:i32)->Result<(),String>{if n==0{Ok(())}else{Err(format!("{sta
 unsafe fn val(p:P,k:&[u8],default:i32)->i32{let mut v=default;if !p.is_null(){AMediaFormat_getInt32(p,k.as_ptr().cast(),&mut v);}v}
 struct Format(P);impl Drop for Format{fn drop(&mut self){if !self.0.is_null(){unsafe{AMediaFormat_delete(self.0);}}}}
 struct Image(P);impl Drop for Image{fn drop(&mut self){if !self.0.is_null(){unsafe{AImage_delete(self.0);}}}}
-struct Decoder{ex:P,codec:P,reader:P,started:bool,input_eos:bool,output_eos:bool,seek:i64,rotation:i32,standard:i32,range:i32,transfer:i32}
+struct Decoder{ex:P,codec:P,reader:P,started:bool,input_eos:bool,output_eos:bool,seek:i64,rotation:i32,standard:i32,range:i32,transfer:i32,qualcomm:bool}
 impl Drop for Decoder{fn drop(&mut self){unsafe{if !self.codec.is_null(){if self.started{AMediaCodec_stop(self.codec);}AMediaCodec_delete(self.codec);}if !self.reader.is_null(){AImageReader_delete(self.reader);}if !self.ex.is_null(){AMediaExtractor_delete(self.ex);}}}}
 struct Frame{w:u32,h:u32,rotation:u32,standard:u32,range:u32,pts:i64,planes:[Vec<u8>;3]}
 static FRAMES:Mutex<VecDeque<(i64,Arc<Frame>)>>=Mutex::new(VecDeque::new());
@@ -47,7 +47,7 @@ static NEXT:std::sync::atomic::AtomicI64=std::sync::atomic::AtomicI64::new(1);
 thread_local!{static DECODER:std::cell::RefCell<Option<Decoder>>=const{std::cell::RefCell::new(None)};}
 impl Decoder{
  unsafe fn open(fd:i32,offset:i64,length:i64,seek:i64,name:&CStr)->Result<Self,String>{
-  let mut d=Self{ex:AMediaExtractor_new(),codec:null_mut(),reader:null_mut(),started:false,input_eos:false,output_eos:false,seek,rotation:0,standard:0,range:2,transfer:0};
+  let mut d=Self{ex:AMediaExtractor_new(),codec:null_mut(),reader:null_mut(),started:false,input_eos:false,output_eos:false,seek,rotation:0,standard:0,range:2,transfer:0,qualcomm:name.to_bytes().starts_with(b"c2.qti.")||name.to_bytes().starts_with(b"OMX.qcom.")};
   if d.ex.is_null()||offset<0||length<=0{return Err("invalid source".into());}
   ok("extractor source",AMediaExtractor_setDataSourceFd(d.ex,fd,offset,length))?;
   let mut track=None;
@@ -72,17 +72,20 @@ impl Decoder{
   let deadline=Instant::now()+Duration::from_millis(500);let mut raw=null_mut();
   loop{let status=AImageReader_acquireNextImage(self.reader,&mut raw);if status==0&&!raw.is_null(){break;}if Instant::now()>=deadline{return Err(format!("image reader timeout {status}"));}std::thread::sleep(Duration::from_millis(2));}
   let img=Image(raw);let mut format=0;let mut count=0;ok("image format",AImage_getFormat(img.0,&mut format))?;ok("image plane count",AImage_getNumberOfPlanes(img.0,&mut count))?;
-  if format!=35||count!=3{return Err(format!("unsupported image format {format}, planes {count}"));}
+  if !veyra_core::video_planes::supported_image_format(format,count,self.qualcomm){return Err(format!("unsupported image format {format}, planes {count}"));}
   let mut c=Rect{left:0,top:0,right:0,bottom:0};ok("image crop",AImage_getCropRect(img.0,&mut c))?;
   let w=c.right.checked_sub(c.left).ok_or("crop overflow")?;let h=c.bottom.checked_sub(c.top).ok_or("crop overflow")?;
   if w<=0||h<=0||c.left<0||c.top<0||c.left%2!=0||c.top%2!=0||i64::from(w)*i64::from(h)>8_294_400{return Err("invalid crop".into());}
   // Reclaim only a frame no renderer holds, retaining the newest frames for presentation/reopen.
   let mut planes={let mut q=FRAMES.lock().unwrap_or_else(|e|e.into_inner());if q.len()>=4{let (_,old)=q.pop_front().unwrap();Arc::try_unwrap(old).map(|f|f.planes).unwrap_or_else(|_|[Vec::new(),Vec::new(),Vec::new()])}else{[Vec::new(),Vec::new(),Vec::new()]}};
-  for i in 0..3{let mut ptr=null_mut();let mut len=0;let mut row=0;let mut pixel=0;ok("plane data",AImage_getPlaneData(img.0,i as i32,&mut ptr,&mut len))?;ok("row stride",AImage_getPlaneRowStride(img.0,i as i32,&mut row))?;ok("pixel stride",AImage_getPlanePixelStride(img.0,i as i32,&mut pixel))?;
-   if ptr.is_null()||len<=0||row<=0||pixel<=0{return Err("invalid image plane".into());}
+  let mut rows=[0;3];let mut pixels=[0;3];
+  for i in 0..3{let mut ptr=null_mut();let mut len=0;let mut row=0;let mut pixel=0;ok(&format!("plane {i} data (format 0x{format:x})"),AImage_getPlaneData(img.0,i as i32,&mut ptr,&mut len))?;ok("row stride",AImage_getPlaneRowStride(img.0,i as i32,&mut row))?;ok("pixel stride",AImage_getPlanePixelStride(img.0,i as i32,&mut pixel))?;
+   if ptr.is_null()||len<=0||row<=0||pixel<=0{return Err(format!("invalid image plane {i}, format 0x{format:x}"));}
+   rows[i]=row;pixels[i]=pixel;
    let shift=if i==0{0}else{1};let (pw,ph)=((w+shift)>>shift,(h+shift)>>shift);let x=c.left>>shift;let y=c.top>>shift;
    veyra_core::video_planes::pack_plane_into(std::slice::from_raw_parts(ptr,len as usize),row as usize,pixel as usize,x as usize,y as usize,pw as usize,ph as usize,&mut planes[i]).map_err(|e|format!("plane {i}: {e}; row={row}, pixel={pixel}, len={len}, crop={w}x{h}"))?;
   }
+  if !veyra_core::video_planes::valid_yuv_strides(rows,pixels){return Err(format!("unsupported YUV layout 0x{format:x}: rows {rows:?}, pixels {pixels:?}"));}
   let standard=if self.standard==0{if h>=720{1}else{2}}else{self.standard};
   if ![1,2,4,6].contains(&standard)||self.transfer==6||self.transfer==7{return Err("unsupported color metadata".into());}
   Ok(Frame{w:w as u32,h:h as u32,rotation:0,standard:standard as u32,range:self.range as u32,pts,planes})
