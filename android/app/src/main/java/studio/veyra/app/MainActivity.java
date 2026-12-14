@@ -22,6 +22,9 @@ public final class MainActivity extends Activity {
  private static native String nativeProjects(String path,String request);
  private static native String nativeMedia(String path,long id,String mode,String input);
  private static final int MEDIA_PICK=4201;
+ private static final java.util.concurrent.ExecutorService DECODE_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private static final java.util.concurrent.atomic.AtomicBoolean DECODE_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
+ private java.util.concurrent.atomic.AtomicBoolean decodeCancel;
  private static final java.util.concurrent.ExecutorService MEDIA_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
  private long mediaPickerProject=0;
  private long selectedProject=0; private String filter="All", query="";
@@ -61,6 +64,7 @@ public final class MainActivity extends Activity {
  }
  private VulkanPreview livePreview;
  private void render(){
+  if(decodeCancel!=null)decodeCancel.set(true);
   persistSession();
   if(livePreview!=null){livePreview.dispose();livePreview=null;}
   colors=nativePalette(nativeSettings(theme,accent,scale,compact));if(colors==null||colors.length!=5)throw new IllegalStateException("palette");
@@ -252,7 +256,7 @@ public final class MainActivity extends Activity {
 
  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)GPU_EXEC.execute(()->nativeGpuRelease());else GPU_EXEC.execute(()->nativeGpuTrim());}
 
- @Override protected void onPause(){persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
+ @Override protected void onPause(){if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();if(livePreview!=null)livePreview.resume();}
  @Override protected void onDestroy(){if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
 
@@ -316,7 +320,27 @@ public final class MainActivity extends Activity {
    if(!m.isNull("channels"))details+=" · "+m.optInt("channels")+" ch";
    card.addView(label(details,13,colors[3]));TextView status=label("Checking source…",13,colors[3]);card.addView(status);
    MEDIA_EXEC.execute(()->{boolean ok=MediaProbe.accessible(getApplicationContext(),uri);runOnUiThread(()->{if(!isDestroyed()&&status.isAttachedToWindow())status.setText(ok?"Source available":"Missing or inaccessible source — import again");});});
+   if(m.optString("mime").startsWith("video/"))card.addView(action("Test video decoder",true,()->testDecoder(uri,name)));
    card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
   }
+ }
+
+ private void testDecoder(String uri,String name){
+  if(!DECODE_BUSY.compareAndSet(false,true)){Toast.makeText(this,"A decoder test is already running",Toast.LENGTH_SHORT).show();return;}
+  final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
+  android.app.AlertDialog progress=new android.app.AlertDialog.Builder(this).setTitle("Decoding "+name).setMessage("Testing up to 30 video frames. No source changes.").setNegativeButton("Cancel",(d,w)->cancel.set(true)).create();
+  progress.setOnCancelListener(d->cancel.set(true));progress.show();
+  DECODE_EXEC.execute(()->{
+   String message;boolean passed=false;
+   try{
+    JSONObject result=VideoDecode.run(getApplicationContext(),android.net.Uri.parse(uri),cancel);
+    message=result.optString("decoder")+"\n"+result.optString("classification")+"\n"+result.optString("mime")+"\nDecoded frames: "+result.optInt("frames")+"\nOutput: "+result.optInt("width")+" × "+result.optInt("height")+" (YUV 4:2:0)\nFirst / last PTS (µs): "+result.optLong("first_pts_us")+" / "+result.optLong("last_pts_us")+"\nSample checksum: "+result.optLong("sample_checksum")+"\nDecode time: "+String.format(java.util.Locale.ROOT,"%.1f ms",result.optDouble("elapsed_ms"))+"\nFallback attempts: "+result.optInt("fallback_attempts");passed=true;
+   }catch(Exception e){message=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
+   finally{DECODE_BUSY.set(false);}
+   final String text=message;final boolean success=passed;
+   runOnUiThread(()->{if(isDestroyed()||isFinishing())return;progress.dismiss();if(cancel.get())return;
+    new android.app.AlertDialog.Builder(this).setTitle(success?"Video decode passed":"Video decode failed").setMessage(text).setPositiveButton("OK",null).show();
+   });
+  });
  }
 }

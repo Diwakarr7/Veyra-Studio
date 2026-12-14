@@ -14,7 +14,8 @@ Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut ac
 - [x] Phase 5B persistent context: device tested on build 15.
 - [x] Phase 5C bounded texture pool: CI and device testing passed on build 15.
 - [x] Phase 5D direct Android Vulkan surface: device tested on build 16.
-- [ ] Phase 6A media import and metadata: implementation committed; CI and device testing pending.
+- [x] Phase 6A media import, metadata and session restoration: user confirmed device tests on build 19.
+- [ ] Phase 6B MediaCodec decode diagnostic: implementation committed; CI and physical testing pending.
 
 ## Milestone 1: usable editing vertical slice
 Keep existing phase identifiers where possible; this is the new execution order.
@@ -25,6 +26,7 @@ Keep existing phase identifiers where possible; this is the new execution order.
 | 5D | Android live rendering surface | Visible GPU-rendered frames; resize, rotation, pause/resume and surface destruction safe |
 | 6A | Media import and metadata | SAF picker, persistent URI permission, video metadata and missing-media handling |
 | 6B | Hardware decode | MediaCodec capability probe and timed frames; support documented by codec/profile; copy-based fallback; investigate AHardwareBuffer/Vulkan interop separately |
+| 6C | Decoded frames to Vulkan | Copy-based YUV upload, strides, crop, rotation and color conversion verified; zero-copy research separately |
 | 7A | Preview playback | Clock, play/pause/seek, orientation and aspect ratio; timestamp-based frame selection |
 | 7B | Timeline editing | Multiple clips, trim/split/reorder/merge, undo/redo, save/reopen, non-destructive original media |
 | 7C | Basic audio and A/V sync | Audio playback, volume/mute, timestamp synchronization |
