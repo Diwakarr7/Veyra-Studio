@@ -92,3 +92,6 @@ Pin Kotlin 2.1.21 with AGP 8.7.2 and existing Gradle 8.9/JDK 17 (one patch chang
 
 ### 7A.4.2 Kotlin playback and lifecycle components
 Build 33 compiled successfully. Migrate PlaybackSession, NativeVideo and UpdateReceiver to Kotlin with Java-callable methods and matching instance JNI receivers. Condition lock preserves pause, cancellation, range mapping and producer backpressure. MainActivity and compatibility VideoDecode/VulkanPreview remain Java for now; Kotlin migration is not complete. Keep signed update identity and explicit publication policy. Device checks deferred.
+
+### 7C.1 Audio foundation (internal)
+Add Rust bounded float PCM mixing, gain ramp and sample-time conversion with host tests. Add Kotlin AudioPreview using Android MediaPlayer without a display surface, video-presentation timestamp correction, asynchronous preparation, source/trim mapping for contiguous single-track timeline, volume/mute, lifecycle cleanup and audio focus. Preview only: no actual Rust mixer connection, audio-only/multitrack playback, sample-accurate sync, Oboe or export yet. Device validation pending; preserve existing native/Java video decoders. Fix stale presented timestamp on source seek by clearing preview at start.

@@ -50,3 +50,5 @@ pub mod playback;
 pub mod video_planes;
 
 pub mod timeline;
+
+pub mod audio;
