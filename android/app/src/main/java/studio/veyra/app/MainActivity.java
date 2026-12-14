@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
  }
  private VulkanPreview livePreview;
  private boolean videoPlaying=false;
+ private boolean experimentalNative(){return getSharedPreferences("decoder_policy",MODE_PRIVATE).getBoolean("native",false);}
  private AudioPreview audioPreview;
  private float audioGain=1f;
  private boolean audioMuted=false;
@@ -133,6 +134,7 @@ public final class MainActivity extends Activity {
   });
   LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{if(liveComposition!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startComposite(liveComposition,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}if(timelineMode&&activePlan!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startTimeline(activePlan,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
   row.addView(action("Pause",false,this::pausePlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
+  Switch nativeDecoder=new Switch(this);nativeDecoder.setText("Experimental Rust NDK decoder (off = compatibility)");nativeDecoder.setTextColor(colors[2]);nativeDecoder.setChecked(experimentalNative());nativeDecoder.setOnCheckedChangeListener((b,on)->{stopPlayback();getSharedPreferences("decoder_policy",MODE_PRIVATE).edit().putBoolean("native",on).apply();Toast.makeText(this,"Decoder changed. Press Play to restart.",Toast.LENGTH_SHORT).show();});body.addView(nativeDecoder);
   audioStatus=label("Audio idle",13,colors[3]);body.addView(audioStatus);Switch mute=new Switch(this);mute.setText("Mute preview audio");mute.setTextColor(colors[2]);mute.setChecked(audioMuted);mute.setOnCheckedChangeListener((b,c)->{audioMuted=c;if(audioPreview!=null)audioPreview.gain(audioGain,audioMuted);});body.addView(mute);
   body.addView(label("Preview volume",13,colors[3]));SeekBar gain=new SeekBar(this);gain.setMax(100);gain.setProgress(Math.round(audioGain*100));body.addView(gain);gain.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){audioGain=p/100f;if(audioPreview!=null)audioPreview.gain(audioGain,audioMuted);}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
  }
@@ -141,7 +143,7 @@ public final class MainActivity extends Activity {
   VulkanPreview target=livePreview;long id=selectedProject;if(target==null||id==0||!activityResumed)return;
   if(playbackSession!=null)playbackSession.close();
   if(decodeCancel!=null)decodeCancel.set(true);
-  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession(uri);
+  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession(uri);final boolean useNative=experimentalNative();
   playbackSession=play?session:null;decodeCancel=session.cancel;
   videoPlaying=play;target.clearFrame();target.setPlaying(play);playbackPositionUs=seekUs;playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
   DECODE_EXEC.execute(()->{
@@ -149,9 +151,11 @@ public final class MainActivity extends Activity {
    DECODE_BUSY.set(true);
    try{
     try{
-     NativeVideo.stream(getApplicationContext(),android.net.Uri.parse(uri),session,target,seekUs,play);
+     if(useNative)NativeVideo.stream(getApplicationContext(),android.net.Uri.parse(uri),session,target,seekUs,play);
+     else{target.setBackend("Java MediaCodec compatibility");target.setDecoderDiagnostic("Compatibility decoder selected");VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),seekUs,play);}
     }catch(java.util.concurrent.CancellationException e){throw e;}
     catch(Exception | UnsatisfiedLinkError e){
+     if(!useNative)throw e;
      if(session.cancel.get())throw new java.util.concurrent.CancellationException();
      target.setBackend("Java fallback");
      target.setDecoderDiagnostic("Java fallback — "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage()));
@@ -162,7 +166,7 @@ public final class MainActivity extends Activity {
     }
     session.drain(target);
    }catch(java.util.concurrent.CancellationException ignored){}
-   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+   catch(Exception|LinkageError e){target.setDecoderDiagnostic("Playback error: "+e.getMessage());runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
    finally{session.close();DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){playbackSession=null;videoPlaying=false;if(audioPreview!=null)audioPreview.stop();target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
   });
  }
@@ -629,7 +633,7 @@ public final class MainActivity extends Activity {
  private void startTimeline(org.json.JSONArray plan,long seek,boolean play){
   VulkanPreview target=livePreview;if(target==null||!activityResumed||plan.length()==0)return;
   stopPlayback();if(decodeCancel!=null)decodeCancel.set(true);
-  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession("timeline");
+  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession("timeline");final boolean useNative=experimentalNative();
   timelineMode=true;activePlan=plan;liveComposition=null;playbackDurationUs=plan.optJSONObject(plan.length()-1).optLong("end_us");playbackPositionUs=seek;
   playbackSession=play?session:null;decodeCancel=session.cancel;videoPlaying=play;target.setPlaying(play);target.clearFrame();target.setPlaying(play);
   playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
@@ -640,10 +644,11 @@ public final class MainActivity extends Activity {
      JSONObject seg=plan.getJSONObject(i);long start=seg.getLong("start_us"),end=seg.getLong("end_us"),in=seg.getLong("source_in_us"),out=seg.getLong("source_out_us");
      if(seek>=end)continue;if(session.cancel.get())throw new java.util.concurrent.CancellationException();
      long source=Math.min(out-1,in+Math.max(0,seek-start));android.net.Uri uri=android.net.Uri.parse(seg.getString("uri"));session.setRange(in,out,start,end);
-     try{NativeVideo.stream(getApplicationContext(),uri,session,target,source,play);}
+     try{if(useNative)NativeVideo.stream(getApplicationContext(),uri,session,target,source,play);else{target.setBackend("Java MediaCodec compatibility");target.setDecoderDiagnostic("Timeline compatibility decoder selected");VideoDecode.stream(getApplicationContext(),uri,session.cancel,f->session.offer(f,target,play),source,play);}}
      catch(PlaybackSession.RangeEnd done){}
      catch(java.util.concurrent.CancellationException e){throw e;}
      catch(Exception|UnsatisfiedLinkError e){
+      if(!useNative)throw e;
       if(session.cancel.get())throw new java.util.concurrent.CancellationException();if(target.failed())throw new IllegalStateException("Preview surface unavailable",e);
       target.setBackend("Java fallback");target.setDecoderDiagnostic("Timeline Java fallback — "+e.getMessage());
       long last=session.lastSource();long resume=Math.max(source,last<0?source:last+1);
@@ -652,7 +657,7 @@ public final class MainActivity extends Activity {
      session.drain(target);if(!play)break;
     }
    }catch(java.util.concurrent.CancellationException ignored){}
-   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Timeline: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+   catch(Exception|LinkageError e){target.setDecoderDiagnostic("Timeline error: "+e.getMessage());runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Timeline: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
    finally{session.close();DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){playbackSession=null;videoPlaying=false;if(audioPreview!=null)audioPreview.stop();target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
   });
  }
