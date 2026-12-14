@@ -34,6 +34,7 @@ fn with_catalog<T>(path:&str,f:impl FnOnce(&mut CatalogSession)->Result<T,Box<dy
 }
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeSaveStatus(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,flush:jni::sys::jboolean)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let p=String::from(env.get_string(&path)?);
   // Do not open/read a catalog just because an uninitialized Activity pauses.
@@ -48,10 +49,15 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeSaveStatus(mut e
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeFlush(mut env:JNIEnv,_this:jni::objects::JObject,path:JString)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let p=String::from(env.get_string(&path)?);
   let (barrier,revision)=with_catalog(&p,|owner|Ok((owner.writer.barrier(),owner.session.snapshot().revision())))?;
@@ -61,6 +67,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeFlush(mut env:JN
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 #[path="../../../src/appearance.rs"] mod appearance;
 use appearance::{Appearance,Theme,Accent,WORKSPACES};
@@ -85,6 +95,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:J
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeProjects(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,request:JString)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
  let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&request)?);
  let req:veyra_core::projects::Request=serde_json::from_str(&raw)?;
@@ -96,6 +107,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeProjects(mut env
  })();
  let response=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(response.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 mod gpu;
@@ -104,6 +119,7 @@ pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuSmok
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeBackup(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,mode:JString,input:JString)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
  with_catalog(&p,|owner|match mode.as_str(){
@@ -112,6 +128,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeBackup(mut env:J
  _=>Err("unknown backup operation".into())
  })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 #[no_mangle]
@@ -136,6 +156,7 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIE
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeMedia(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,mode:JString,input:JString)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
  let id=u64::try_from(id)?;
@@ -144,6 +165,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeMedia(mut env:JN
  Ok(serde_json::json!({"added":added}))
  })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 #[no_mangle]
@@ -173,6 +198,7 @@ mod native_video;
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeTimeline(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,input:JString)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&input)?);let id=u64::try_from(id)?;
   let cmd:veyra_core::timeline::Command=serde_json::from_str(&raw)?;
@@ -186,6 +212,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeTimeline(mut env
   Ok(result)
   })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 mod compositor;
@@ -194,6 +224,7 @@ pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeComposi
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeLayerPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,frame:i64)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;let frame=u64::try_from(frame)?;
   let snapshot=with_catalog(&path,|owner|Ok(owner.session.snapshot()))?;
@@ -201,6 +232,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeLayerPlan(mut en
   Ok(serde_json::to_value(veyra_core::timeline::layer_plan(&e.project,&e.media,frame)?)?)
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_LayerPreview_nativeComposite(mut env:JNIEnv,_this:jni::objects::JObject,w:i32,h:i32,description:JString,pixels:jni::objects::JIntArray)->jintArray{
@@ -249,6 +284,7 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeCompositeExportPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,width:i32,height:i32,video_only:jni::sys::jboolean)->jstring{
+ match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;
   let snapshot=with_catalog(&path,|owner|Ok(owner.session.snapshot()))?;
@@ -257,6 +293,10 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeCompositeExportP
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+ })) {
+  Ok(value)=>value,
+  Err(_)=>env.new_string("{\"error\":\"Catalog operation panicked; restart required\"}").map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+ }
 }
 
 #[no_mangle]

@@ -1,4 +1,4 @@
-//! Single-writer snapshot persistence primitives. Not yet connected to Android.
+//! Single-writer snapshot persistence and background autosave.
 use crate::{projects::Catalog,session::{ProjectSession,SessionSnapshot}};
 use std::{fs,io::{self,Read,Write},path::{Path,PathBuf},time::{Duration,Instant}};
 
@@ -104,6 +104,10 @@ impl PendingSave {
         self.pending=Some(snapshot);
         true
     }
+    fn deadline(&self)->Option<Instant> {
+        if self.pending.is_none(){return None;}
+        Some((self.first?+MAX_DELAY).min(self.latest?+DEBOUNCE))
+    }
     pub fn due(&self,now:Instant)->bool {
         self.first.is_some_and(|t|now.saturating_duration_since(t)>=MAX_DELAY)
         ||self.latest.is_some_and(|t|now.saturating_duration_since(t)>=DEBOUNCE)
@@ -141,8 +145,24 @@ struct WorkerState {
     status:SaveStatus,
     flush:bool,
     stop:bool,
+    failures:u32,
+    retry_at:Option<Instant>,
+    request_epoch:u64,
 }
 type Shared=Arc<(Mutex<WorkerState>,Condvar)>;
+fn poisoned<T>(_:std::sync::PoisonError<T>)->io::Error {io::Error::other("persistence worker lock poisoned")}
+fn retry_delay(failures:u32)->Duration {
+    Duration::from_millis(match failures{0|1=>500,2=>1000,3=>2000,4=>5000,_=>15000})
+}
+impl WorkerState {
+    fn reset_retry(&mut self){
+        self.failures=0;self.retry_at=None;
+        self.request_epoch=self.request_epoch.wrapping_add(1);
+    }
+    fn force_flush(&mut self){
+        self.reset_retry();self.flush=true;
+    }
+}
 
 /// One worker per path. Caller must exclusively own the catalog and must not
 /// mix snapshots from separate sessions. Explicit flush waits are for non-UI threads.
@@ -155,17 +175,17 @@ impl SaveBarrier {
 }
 fn wait_for_revision(shared:&Shared,revision:u64,timeout:Duration)->io::Result<()> {
     let (lock,cv)=&**shared;
-    let mut s=lock.lock().unwrap();
+    let mut s=lock.lock().map_err(poisoned)?;
     let start=Instant::now();
     if s.status.persisted_revision>=revision{return Ok(());}
     if s.queue.highest.map_or(true,|r|r<revision){return Err(invalid("revision not submitted"));}
-    s.flush=true;cv.notify_all();
+    s.force_flush();cv.notify_all();
     loop {
         if s.status.persisted_revision>=revision{return Ok(());}
         if s.stop{return Err(io::Error::new(io::ErrorKind::BrokenPipe,"worker stopped"));}
         let remaining=timeout.saturating_sub(start.elapsed());
         if remaining.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,s.status.last_error.clone().unwrap_or_else(||"save timed out".into())));}
-        let (next,_)=cv.wait_timeout(s,remaining).unwrap();s=next;
+        let (next,_)=cv.wait_timeout(s,remaining).map_err(poisoned)?;s=next;
     }
 }
 pub struct PersistenceWorker {
@@ -177,46 +197,75 @@ impl PersistenceWorker {
         let shared:Shared=Arc::new((Mutex::new(WorkerState::default()),Condvar::new()));
         let state=Arc::clone(&shared);
         let thread=thread::Builder::new().name("veyra-persistence".into()).spawn(move||{
-            let mut writer=SnapshotWriter::new(path);
-            let (lock,cv)=&*state;
-            loop {
-                let snapshot={
-                    let mut s=lock.lock().unwrap();
-                    loop {
-                        if s.stop {return;}
-                        let force=s.flush;
-                        if let Some(snapshot)=s.queue.take(Instant::now(),force){
-                            s.flush=false;s.status.busy=true;break snapshot;
+            let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->io::Result<()>{
+                let mut writer=SnapshotWriter::new(path);
+                let (lock,cv)=&*state;
+                loop {
+                    let (snapshot,epoch)={
+                        let mut s=lock.lock().map_err(poisoned)?;
+                        loop {
+                            if s.stop {return Ok(());}
+                            let now=Instant::now();
+                            let due=s.queue.deadline().map(|d|s.retry_at.map_or(d,|r|d.max(r)));
+                            let force=s.flush||due.is_some_and(|d|now>=d);
+                            if force {
+                                if let Some(snapshot)=s.queue.take(now,true){
+                                    s.flush=false;s.status.busy=true;break (snapshot,s.request_epoch);
+                                }
+                            }
+                            s.flush=false;
+                            s=match due {
+                                Some(deadline)=>cv.wait_timeout(s,deadline.saturating_duration_since(now)).map_err(poisoned)?.0,
+                                None=>cv.wait(s).map_err(poisoned)?,
+                            };
                         }
-                        s.flush=false;
-                        let (next,_)=cv.wait_timeout(s,Duration::from_millis(50)).unwrap();
-                        s=next;
+                    };
+                    let result=writer.save(&snapshot);
+                    let mut s=lock.lock().map_err(poisoned)?;
+                    s.status.busy=false;
+                    match result {
+                        Ok(revision)=>{s.status.persisted_revision=revision;s.status.last_error=None;s.failures=0;s.retry_at=None;}
+                        Err(e)=>{
+                            s.status.last_error=Some(e.to_string());
+                            let now=Instant::now();
+                            s.queue.retry(snapshot,now);
+                            // New revisions or explicit flushes during I/O get their own attempt.
+                            if s.request_epoch==epoch {
+                                s.failures=s.failures.saturating_add(1);
+                                s.retry_at=Some(now+retry_delay(s.failures));
+                            }
+                        }
                     }
-                };
-                let result=writer.save(&snapshot);
-                let mut s=lock.lock().unwrap();
-                s.status.busy=false;
-                match result {
-                    Ok(revision)=>{s.status.persisted_revision=revision;s.status.last_error=None;}
-                    Err(e)=>{s.status.last_error=Some(e.to_string());s.queue.retry(snapshot,Instant::now());s.flush=false;}
+                    cv.notify_all();
                 }
-                cv.notify_all();
+            }));
+            // Mark a failed worker terminal and wake all barriers. Never resume a poisoned queue.
+            let error=match outcome{Ok(Ok(()))=>None,Ok(Err(e))=>Some(e.to_string()),Err(_)=>Some("persistence worker panicked".into())};
+            if let Some(error)=error {
+                let (lock,cv)=&*state;
+                let mut s=lock.lock().unwrap_or_else(|e|e.into_inner());
+                s.status.last_error=Some(error);s.status.busy=false;s.stop=true;cv.notify_all();
             }
         })?;
         Ok(Self{shared,thread:Some(thread)})
     }
     pub fn submit(&self,snapshot:SessionSnapshot)->bool {
         let (lock,cv)=&*self.shared;
-        let mut s=lock.lock().unwrap();
+        let Ok(mut s)=lock.lock() else{return false;};
         if s.stop{return false;}
         let accepted=s.queue.submit(snapshot,Instant::now());
-        if accepted{cv.notify_all();}
+        if accepted{s.reset_retry();cv.notify_all();}
         accepted
     }
-    pub fn status(&self)->SaveStatus {self.shared.0.lock().unwrap().status.clone()}
+    pub fn status(&self)->SaveStatus {
+        match self.shared.0.lock(){
+            Ok(s)=>s.status.clone(),
+            Err(e)=>SaveStatus{persisted_revision:e.get_ref().status.persisted_revision,last_error:Some("persistence worker lock poisoned; restart required".into()),busy:false},
+        }
+    }
     pub fn request_flush(&self){
         let (lock,cv)=&*self.shared;
-        let mut s=lock.lock().unwrap();s.flush=true;cv.notify_all();
+        if let Ok(mut s)=lock.lock(){if !s.stop{s.force_flush();cv.notify_all();}}
     }
     /// Wait for at least the requested revision, without holding any session lock.
     /// Timeout is not cancellation; the worker can finish later.
@@ -230,7 +279,7 @@ impl PersistenceWorker {
         self.stop_and_join()
     }
     fn stop_and_join(&mut self)->io::Result<()> {
-        {let (lock,cv)=&*self.shared;let mut s=lock.lock().unwrap();s.stop=true;cv.notify_all();}
+        {let (lock,cv)=&*self.shared;let mut s=lock.lock().unwrap_or_else(|e|e.into_inner());s.stop=true;cv.notify_all();}
         if let Some(thread)=self.thread.take(){thread.join().map_err(|_|io::Error::other("persistence worker panicked"))?;}
         Ok(())
     }
@@ -310,6 +359,27 @@ mod tests {
         assert!(w.status().last_error.is_none());
         w.shutdown().unwrap();
         assert_eq!(recover(&path).unwrap().entries.len(),1);
+    }
+    #[test]fn deadline_and_backoff_policy(){
+        let now=Instant::now();let mut q=PendingSave::default();
+        assert!(q.deadline().is_none());
+        let mut s=ProjectSession::new(Catalog::default()).unwrap();add(&mut s,"first");
+        q.submit(s.snapshot(),now);assert_eq!(q.deadline(),Some(now+DEBOUNCE));
+        add(&mut s,"second");q.submit(s.snapshot(),now+Duration::from_millis(400));
+        assert_eq!(q.deadline(),Some(now+Duration::from_millis(850)));
+        assert_eq!((1..=6).map(|i|retry_delay(i).as_millis()).collect::<Vec<_>>(),vec![500,1000,2000,5000,15000,15000]);
+        let mut state=WorkerState::default();state.failures=4;state.retry_at=Some(now);state.force_flush();
+        assert_eq!(state.failures,0);assert!(state.retry_at.is_none());assert!(state.flush);
+    }
+    #[test]fn poisoned_worker_reports_error_without_unwinding(){
+        let dir=Dir::new();let w=PersistenceWorker::start(dir.path()).unwrap();
+        let shared=Arc::clone(&w.shared);
+        let _=std::thread::spawn(move||{let _guard=shared.0.lock().unwrap();panic!("injected poison");}).join();
+        assert!(w.status().last_error.is_some());
+        let mut s=ProjectSession::new(Catalog::default()).unwrap();add(&mut s,"first");
+        assert!(!w.submit(s.snapshot()));
+        assert!(w.flush(1,Duration::from_millis(10)).is_err());
+        w.request_flush();let _=w.shutdown();
     }
     #[test]fn debounce_flush_retry_and_max_delay(){
         let mut s=ProjectSession::new(Catalog::default()).unwrap();

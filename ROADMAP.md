@@ -187,3 +187,6 @@ Switch all six ProjectStore JNI operations to one process-lifetime catalog owner
 
 ### 1A.3B — Durability barriers and backup offloading
 Add cloneable revision wait handle, JNI flush outside the catalog lock, coalesced lifecycle flush, off-UI backup I/O and export-start durability checks. Import failures after in-memory commit explicitly warn that copies may already exist. Existing export plan snapshots remain captured before asynchronous wait; flush covers revision observed at barrier entry or newer. Process kill before journal remains a possible loss window. CI and migration parity audit pending; no runtime acceptance claimed.
+
+### 1A.3C — Persistence/FFI review fixes
+Replace 50 ms idle polling with condition-variable sleep and exact debounce/max-delay deadlines. Cap retry backoff at 15 s (500 ms, 1 s, 2 s, 5 s, 15 s); reset on accepted newer revision or explicit flush, preserving concurrent requests during I/O. Poisoned worker reports error and fails closed, wakes waiters on terminal failure; contain unwinding panics at all eight catalog JNI boundaries including flush. Add deadline/backoff and poison tests. Full-snapshot journal double-write and explicit corrupt-journal recovery UI remain follow-up design items; do not silently discard recovery data. Android status polling remains separate. Internal CI and physical acceptance pending.
