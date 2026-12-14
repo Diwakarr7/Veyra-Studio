@@ -1,5 +1,6 @@
 use jni::{JNIEnv, objects::{JClass,JString}, sys::{jstring,jintArray}};
 use veyra_core::Project;
+static CATALOG_LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
 #[path="../../../src/appearance.rs"] mod appearance;
 use appearance::{Appearance,Theme,Accent,WORKSPACES};
 #[no_mangle]
@@ -24,6 +25,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:J
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env:JNIEnv,_class:JClass,path:JString,request:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+ let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&request)?);
  let req:veyra_core::projects::Request=serde_json::from_str(&raw)?;
  let write=req.action!="list"&&req.action!="open";let path=std::path::Path::new(&p);
@@ -42,6 +44,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuSmoke(env:JNI
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:JNIEnv,_class:JClass,path:JString,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+ let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
  let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
  match mode.as_str(){"export"=>Ok(serde_json::json!({"backup":c.backup_json()?,"count":c.entries.len()})),"import"=>{let count=c.merge_backup(&raw)?;c.save(path)?;Ok(serde_json::json!({"count":count}))},_=>Err("unknown backup operation".into())}
@@ -71,7 +74,8 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIE
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JNIEnv,_class:JClass,path:JString,id:i64,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
-  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
+  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+ let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
   let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
   let id=u64::try_from(id)?;
   let added=match mode.as_str(){"import"=>c.import_media(id,serde_json::from_str(&raw)?)?,"remove"=>{c.remove_media(id,&raw)?;0},_=>return Err("unknown media operation".into())};
@@ -103,3 +107,22 @@ pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeDelayNs(_env:
 }
 
 mod native_video;
+
+// One active timeline history; saved edits survive process restart, history is session-local.
+static TIMELINE_HISTORY:std::sync::Mutex<Option<(String,u64,veyra_core::timeline::TimelineHistory)>>=std::sync::Mutex::new(None);
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env:JNIEnv,_class:JClass,path:JString,id:i64,input:JString)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+  let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&input)?);let id=u64::try_from(id)?;
+  let cmd:veyra_core::timeline::Command=serde_json::from_str(&raw)?;let write=!matches!(&cmd,veyra_core::timeline::Command::List);
+  let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
+  let mut slot=TIMELINE_HISTORY.lock().unwrap_or_else(|e|e.into_inner());
+  let mut history=slot.as_ref().filter(|(key,project,_)|key==&p&&*project==id).map(|(_,_,h)|h.clone()).unwrap_or_default();
+  let e=c.entries.iter_mut().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
+  history.apply(&mut e.project,&e.media,cmd)?;
+  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo()});
+  if write{c.save(path)?;}
+  *slot=Some((p,id,history));Ok(result)
+ })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

@@ -1,0 +1,95 @@
+//! Non-destructive frame-based timeline commands. Project FPS is the timebase.
+use crate::{Clip,Project,Track,projects::Media};
+use serde::{Deserialize,Serialize};
+const MAX_CLIPS:usize=1000;
+const MAX_TRACKS:usize=32;
+const HISTORY:usize=32;
+type Result<T>=std::result::Result<T,&'static str>;
+#[derive(Clone,Debug,Deserialize)]
+#[serde(tag="action",rename_all="snake_case")]
+pub enum Command{
+ Append{track:usize,uri:String},
+ AddTrack{name:String},
+ Split{id:u64,at:u64},
+ Trim{id:u64,source_in:u64,duration:u64},
+ Move{id:u64,track:usize,start:u64},
+ Reorder{id:u64,index:usize},
+ Merge{left:u64,right:u64},
+ Remove{id:u64},
+ Undo,Redo,List,
+}
+#[derive(Clone,Default)]
+pub struct TimelineHistory{
+ current:Option<Vec<Track>>,undo:Vec<Vec<Track>>,redo:Vec<Vec<Track>>
+}
+#[derive(Serialize,Debug,PartialEq)]
+pub struct Sample<'a>{pub track:usize,pub id:u64,pub uri:&'a str,pub source_frame:u64,pub source_us:u64}
+fn ratio(value:u64,num:u64,den:u64)->Result<u64>{
+ if den==0{return Err("invalid timebase");}
+ u64::try_from(u128::from(value)*u128::from(num)/u128::from(den)).map_err(|_|"time overflow")
+}
+pub fn frame_to_us(p:&Project,frame:u64)->Result<u64>{ratio(frame,1_000_000*u64::from(p.fps_den),u64::from(p.fps_num))}
+pub fn duration_frames(p:&Project,ms:u64)->Result<u64>{ratio(ms,u64::from(p.fps_num),1000*u64::from(p.fps_den))}
+fn limit_for(p:&Project,media:&[Media],uri:&str)->Result<u64>{
+ let m=media.iter().find(|m|m.uri==uri).ok_or("media not in project")?;
+ if !m.mime.starts_with("video/")&&!m.mime.starts_with("audio/"){return Err("only timed video/audio supported");}
+ duration_frames(p,m.duration_ms.ok_or("media duration unavailable")?)
+}
+fn validate(p:&Project,media:&[Media])->Result<()>{
+ p.validate()?;
+ if p.tracks.len()>MAX_TRACKS||p.tracks.iter().map(|t|t.clips.len()).sum::<usize>()>MAX_CLIPS{return Err("timeline capacity exceeded");}
+ for c in p.tracks.iter().flat_map(|t|&t.clips){
+  if c.source_in.checked_add(c.duration).ok_or("source overflow")?>limit_for(p,media,&c.media)?{return Err("clip exceeds source duration");}
+  frame_to_us(p,c.start.checked_add(c.duration).ok_or("timeline overflow")?)?;
+ }
+ Ok(())
+}
+fn locate(p:&Project,id:u64)->Result<(usize,usize)>{p.tracks.iter().enumerate().find_map(|(t,tr)|tr.clips.iter().position(|c|c.id==id).map(|i|(t,i))).ok_or("clip not found")}
+fn next_id(p:&Project)->Result<u64>{p.tracks.iter().flat_map(|t|&t.clips).map(|c|c.id).max().unwrap_or(0).checked_add(1).ok_or("clip ID exhausted")}
+fn end(t:&Track)->Result<u64>{t.clips.iter().try_fold(0,|e,c|Ok(e.max(c.start.checked_add(c.duration).ok_or("timeline overflow")?)))}
+pub fn duration(p:&Project)->Result<u64>{p.tracks.iter().try_fold(0,|e,t|Ok(e.max(end(t)?)))}
+pub fn samples(p:&Project,at:u64)->Result<Vec<Sample<'_>>>{
+ p.validate()?;let mut out=vec![];
+ for (track,t) in p.tracks.iter().enumerate(){for c in &t.clips{if at>=c.start&&at-c.start<c.duration{let source_frame=c.source_in.checked_add(at-c.start).ok_or("source overflow")?;out.push(Sample{track,id:c.id,uri:&c.media,source_frame,source_us:frame_to_us(p,source_frame)?});}}}
+ Ok(out)
+}
+fn edit(p:&mut Project,media:&[Media],cmd:Command)->Result<()>{
+ match cmd{
+ Command::Append{track,uri}=>{let duration=limit_for(p,media,&uri)?;let id=next_id(p)?;let t=p.tracks.get_mut(track).ok_or("track not found")?;let start=end(t)?;t.clips.push(Clip{id,media:uri,start,source_in:0,duration});}
+ Command::AddTrack{name}=>{let name=name.trim();if name.is_empty()||name.chars().count()>80{return Err("invalid track name");}p.tracks.push(Track{name:name.into(),clips:vec![]});}
+ Command::Split{id,at}=>{let n=next_id(p)?;p.split(id,at,n)?;}
+ Command::Trim{id,source_in,duration}=>{let (t,i)=locate(p,id)?;let c=&mut p.tracks[t].clips[i];c.source_in=source_in;c.duration=duration;}
+ Command::Move{id,track,start}=>{if track>=p.tracks.len(){return Err("track not found");}let(t,i)=locate(p,id)?;let mut c=p.tracks[t].clips.remove(i);c.start=start;p.tracks[track].clips.push(c);}
+ Command::Reorder{id,index}=>{let(t,_)=locate(p,id)?;let clips=&mut p.tracks[t].clips;clips.sort_by_key(|c|c.start);if index>=clips.len(){return Err("invalid destination index");}let i=clips.iter().position(|c|c.id==id).ok_or("clip not found")?;let c=clips.remove(i);clips.insert(index,c);let mut start=0u64;for c in clips{c.start=start;start=start.checked_add(c.duration).ok_or("timeline overflow")?;}}
+ Command::Merge{left,right}=>{let(t,i)=locate(p,left)?;let(u,j)=locate(p,right)?;if t!=u||i==j{return Err("merge requires distinct clips on same track");}let a=&p.tracks[t].clips[i];let b=&p.tracks[t].clips[j];if a.media!=b.media||a.start.checked_add(a.duration)!=Some(b.start)||a.source_in.checked_add(a.duration)!=Some(b.source_in){return Err("merge requires adjacent contiguous source ranges");}let d=a.duration.checked_add(b.duration).ok_or("merge overflow")?;p.tracks[t].clips[i].duration=d;p.tracks[t].clips.remove(j);}
+ Command::Remove{id}=>{let(t,i)=locate(p,id)?;p.tracks[t].clips.remove(i);}
+ _=>return Err("not an editing command"),
+ }
+ for t in &mut p.tracks{t.clips.sort_by_key(|c|c.start);}
+ Ok(())
+}
+fn push(stack:&mut Vec<Vec<Track>>,tracks:Vec<Track>){if stack.len()>=HISTORY{stack.remove(0);}stack.push(tracks);}
+impl TimelineHistory{
+ pub fn apply(&mut self,p:&mut Project,media:&[Media],cmd:Command)->Result<()>{
+  if self.current.as_ref()!=Some(&p.tracks){self.undo.clear();self.redo.clear();self.current=Some(p.tracks.clone());}
+  if matches!(&cmd,Command::List){return Ok(());}
+  let mut next=p.clone();
+  match cmd{
+   Command::Undo=>{next.tracks=self.undo.last().ok_or("nothing to undo")?.clone();validate(&next,media)?;self.undo.pop();push(&mut self.redo,p.tracks.clone());}
+   Command::Redo=>{next.tracks=self.redo.last().ok_or("nothing to redo")?.clone();validate(&next,media)?;self.redo.pop();push(&mut self.undo,p.tracks.clone());}
+   cmd=>{edit(&mut next,media,cmd)?;validate(&next,media)?;if next.tracks!=p.tracks{push(&mut self.undo,p.tracks.clone());self.redo.clear();}}
+  }
+  *p=next;self.current=Some(p.tracks.clone());Ok(())
+ }
+ pub fn can_undo(&self)->bool{!self.undo.is_empty()}
+ pub fn can_redo(&self)->bool{!self.redo.is_empty()}
+}
+#[cfg(test)]mod tests{
+ use super::*;
+ fn media()->Vec<Media>{vec![Media{uri:"content://video".into(),name:"clip".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10_000),width:None,height:None,rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}]}
+ fn append()->Command{Command::Append{track:0,uri:"content://video".into()}}
+ #[test]fn edits_and_history(){let(mut p,mut h,m)=(Project::new("test".into()),TimelineHistory::default(),media());h.apply(&mut p,&m,append()).unwrap();assert_eq!(duration(&p).unwrap(),300);h.apply(&mut p,&m,Command::Split{id:1,at:120}).unwrap();assert_eq!(samples(&p,120).unwrap()[0].source_frame,120);assert_eq!(samples(&p,299).unwrap()[0].source_us,9_966_666);assert!(samples(&p,300).unwrap().is_empty());h.apply(&mut p,&m,Command::Merge{left:1,right:2}).unwrap();assert_eq!(p.tracks[0].clips.len(),1);h.apply(&mut p,&m,Command::Undo).unwrap();assert_eq!(p.tracks[0].clips.len(),2);h.apply(&mut p,&m,Command::Redo).unwrap();assert_eq!(p.tracks[0].clips.len(),1);}
+ #[test]fn rejects_without_mutation(){let(mut p,mut h,m)=(Project::new("test".into()),TimelineHistory::default(),media());h.apply(&mut p,&m,append()).unwrap();let before=p.clone();assert!(h.apply(&mut p,&m,Command::Trim{id:1,source_in:290,duration:20}).is_err());assert_eq!(p,before);h.apply(&mut p,&m,append()).unwrap();let before=p.clone();assert!(h.apply(&mut p,&m,Command::Move{id:2,track:0,start:1}).is_err());assert_eq!(p,before);}
+ #[test]fn reorder_move_and_serialize(){let(mut p,mut h,m)=(Project::new("test".into()),TimelineHistory::default(),media());h.apply(&mut p,&m,append()).unwrap();h.apply(&mut p,&m,append()).unwrap();h.apply(&mut p,&m,Command::Reorder{id:2,index:0}).unwrap();assert_eq!(p.tracks[0].clips[0].id,2);h.apply(&mut p,&m,Command::AddTrack{name:"Overlay".into()}).unwrap();h.apply(&mut p,&m,Command::Move{id:1,track:1,start:0}).unwrap();assert_eq!(samples(&p,0).unwrap().len(),2);let loaded:Project=serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();assert_eq!(loaded,p);h.apply(&mut p,&m,Command::Undo).unwrap();h.apply(&mut p,&m,Command::Remove{id:2}).unwrap();assert!(!h.can_redo());}
+ #[test]fn fractional_timebase(){let mut p=Project::new("test".into());p.fps_num=30000;p.fps_den=1001;assert_eq!(frame_to_us(&p,30).unwrap(),1_001_000);assert_eq!(duration_frames(&p,1001).unwrap(),30);}
+}

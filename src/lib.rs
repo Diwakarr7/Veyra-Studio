@@ -48,3 +48,5 @@ pub mod texture_pool;
 pub mod playback;
 
 pub mod video_planes;
+
+pub mod timeline;
