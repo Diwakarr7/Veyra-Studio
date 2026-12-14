@@ -16,6 +16,9 @@ import java.util.concurrent.Executors
 class ProjectStore(context: Context) {
     private val app = context.applicationContext
     private val path = File(app.filesDir,"projects.json").absolutePath
+    private external fun nativeFlush(path:String):String
+    /** Worker thread only: wait for the revision observed at barrier entry. */
+    fun flushBlocking(){checked(nativeFlush(path))}
     private external fun nativeSaveStatus(path:String,flush:Boolean):String
     fun saveStatus(flush:Boolean=false):JSONObject=checked(nativeSaveStatus(path,flush))
     private external fun nativeProjects(path:String,request:String):String
@@ -27,6 +30,8 @@ class ProjectStore(context: Context) {
     companion object {
         private const val BACKUP_LIMIT=16*1024*1024
         private val mediaWorker=Executors.newSingleThreadExecutor()
+        private val saveWorker=Executors.newSingleThreadExecutor()
+        private val flushQueued=java.util.concurrent.atomic.AtomicBoolean(false)
         private val ui=Handler(Looper.getMainLooper())
         @JvmStatic fun command(action:String,vararg pairs:Any?):JSONObject {
             require(pairs.size%2==0)
@@ -53,6 +58,21 @@ class ProjectStore(context: Context) {
     fun layerPlan(id:Long,frame:Long):JSONObject=checked(nativeLayerPlan(path,id,frame))
     @Throws(Exception::class)
     fun compositeExportPlan(id:Long,width:Int,height:Int):JSONObject=checked(nativeCompositeExportPlan(path,id,width,height,true))
+    /** At most one queued lifecycle barrier; autosave continues independently. */
+    fun flushInBackground(){
+        saveStatus(true)
+        if(!flushQueued.compareAndSet(false,true))return
+        saveWorker.execute{
+            try{flushBlocking()}catch(_:Exception){/* worker status reports persistence failures */}
+            finally{flushQueued.set(false)}
+        }
+    }
+    fun durableAction(work:()->Unit,finished:(Exception?)->Unit){
+        saveWorker.execute{
+            val error=try{flushBlocking();work();null}catch(e:Exception){e}
+            ui.post{finished(error)}
+        }
+    }
     @Throws(Exception::class)
     fun backup(export:Boolean,uri:Uri):Int {
         val resolver=app.contentResolver
@@ -73,7 +93,9 @@ class ProjectStore(context: Context) {
                 bytes.write(buffer,0,count)
             }
         }
-        return checked(nativeBackup(path,"import",bytes.toString("UTF-8"))).getInt("count")
+        val count=checked(nativeBackup(path,"import",bytes.toString("UTF-8"))).getInt("count")
+        flushBlocking()
+        return count
     }
     interface ImportCallback {
         fun completed(added:Int,refreshed:Int,errors:List<String>)

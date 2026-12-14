@@ -146,6 +146,28 @@ type Shared=Arc<(Mutex<WorkerState>,Condvar)>;
 
 /// One worker per path. Caller must exclusively own the catalog and must not
 /// mix snapshots from separate sessions. Explicit flush waits are for non-UI threads.
+#[derive(Clone)]
+pub struct SaveBarrier { shared:Shared }
+impl SaveBarrier {
+    pub fn flush(&self,revision:u64,timeout:Duration)->io::Result<()> {
+        wait_for_revision(&self.shared,revision,timeout)
+    }
+}
+fn wait_for_revision(shared:&Shared,revision:u64,timeout:Duration)->io::Result<()> {
+    let (lock,cv)=&**shared;
+    let mut s=lock.lock().unwrap();
+    let start=Instant::now();
+    if s.status.persisted_revision>=revision{return Ok(());}
+    if s.queue.highest.map_or(true,|r|r<revision){return Err(invalid("revision not submitted"));}
+    s.flush=true;cv.notify_all();
+    loop {
+        if s.status.persisted_revision>=revision{return Ok(());}
+        if s.stop{return Err(io::Error::new(io::ErrorKind::BrokenPipe,"worker stopped"));}
+        let remaining=timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,s.status.last_error.clone().unwrap_or_else(||"save timed out".into())));}
+        let (next,_)=cv.wait_timeout(s,remaining).unwrap();s=next;
+    }
+}
 pub struct PersistenceWorker {
     shared:Shared,
     thread:Option<JoinHandle<()>>,
@@ -198,20 +220,9 @@ impl PersistenceWorker {
     }
     /// Wait for at least the requested revision, without holding any session lock.
     /// Timeout is not cancellation; the worker can finish later.
+    pub fn barrier(&self)->SaveBarrier {SaveBarrier{shared:Arc::clone(&self.shared)}}
     pub fn flush(&self,revision:u64,timeout:Duration)->io::Result<()> {
-        let (lock,cv)=&*self.shared;
-        let mut s=lock.lock().unwrap();
-        let start=Instant::now();
-        if s.status.persisted_revision>=revision{return Ok(());}
-        if s.queue.highest.map_or(true,|r|r<revision){return Err(invalid("revision not submitted"));}
-        s.flush=true;cv.notify_all();
-        loop {
-            if s.status.persisted_revision>=revision{return Ok(());}
-            if s.stop{return Err(io::Error::new(io::ErrorKind::BrokenPipe,"worker stopped"));}
-            let remaining=timeout.saturating_sub(start.elapsed());
-            if remaining.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,s.status.last_error.clone().unwrap_or_else(||"save timed out".into())));}
-            let (next,_)=cv.wait_timeout(s,remaining).unwrap();s=next;
-        }
+        self.barrier().flush(revision,timeout)
     }
     /// Must be called off UI thread; an in-flight filesystem call may block.
     /// Explicitly flush before shutdown. Drop is not a durability guarantee.
@@ -280,7 +291,8 @@ mod tests {
         let w=PersistenceWorker::start(path.clone()).unwrap();
         add(&mut s,"first");assert!(w.submit(s.snapshot()));
         add(&mut s,"second");assert!(w.submit(s.snapshot()));
-        w.flush(2,Duration::from_secs(5)).unwrap();
+        let barrier=w.barrier();
+        std::thread::spawn(move||barrier.flush(2,Duration::from_secs(5))).join().unwrap().unwrap();
         acknowledge_save(&mut s,w.status().persisted_revision).unwrap();
         assert!(!s.dirty());assert!(w.flush(3,Duration::from_secs(1)).is_err());
         w.shutdown().unwrap();

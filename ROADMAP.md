@@ -184,3 +184,6 @@ Add dedicated serialized worker thread, bounded coalescing queue, async submit/f
 
 ### 1A.3A — Android catalog session cutover
 Switch all six ProjectStore JNI operations to one process-lifetime catalog owner, with immutable snapshots for plans and backups, asynchronous worker submission and revision acknowledgements. Remove legacy synchronous writer and separate timeline history. Preserve existing JSON response/schema; request nonblocking flush on pause and report autosave failures while resumed. First load/recovery still synchronous; explicit non-UI durability barriers, history parity review, Kotlin migration comparison and physical acceptance pending. Debounce means a sudden kill can lose unjournaled edits. Internal CI only; no new device release yet.
+
+### 1A.3B — Durability barriers and backup offloading
+Add cloneable revision wait handle, JNI flush outside the catalog lock, coalesced lifecycle flush, off-UI backup I/O and export-start durability checks. Import failures after in-memory commit explicitly warn that copies may already exist. Existing export plan snapshots remain captured before asynchronous wait; flush covers revision observed at barrier entry or newer. Process kill before journal remains a possible loss window. CI and migration parity audit pending; no runtime acceptance claimed.

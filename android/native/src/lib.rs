@@ -50,6 +50,18 @@ pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeSaveStatus(mut e
  env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeFlush(mut env:JNIEnv,_this:jni::objects::JObject,path:JString)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let p=String::from(env.get_string(&path)?);
+  let (barrier,revision)=with_catalog(&p,|owner|Ok((owner.writer.barrier(),owner.session.snapshot().revision())))?;
+  // No catalog lock during filesystem wait; subsequent edits may proceed.
+  barrier.flush(revision,std::time::Duration::from_secs(5))?;
+  Ok(serde_json::json!({"persisted_at_least":revision}))
+ })();
+ let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
+ env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
 #[path="../../../src/appearance.rs"] mod appearance;
 use appearance::{Appearance,Theme,Accent,WORKSPACES};
 #[no_mangle]

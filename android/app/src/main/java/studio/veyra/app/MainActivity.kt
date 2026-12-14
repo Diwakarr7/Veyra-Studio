@@ -297,12 +297,23 @@ class MainActivity : Activity() {
         if(request==BACKUP_IMPORT)AlertDialog.Builder(this).setTitle("Restore project backup").setMessage("Import copies of all projects, including archived and trashed projects. Existing projects will not be overwritten. Repeated imports create copies.").setNegativeButton("Cancel",null).setPositiveButton("Restore"){_,_->performBackup(request,uri)}.show()
         else performBackup(request,uri)
     }
+    private var backupBusy=false
     private fun performBackup(request:Int,uri:Uri){
-        try{val export=request==BACKUP_EXPORT;val count=store.backup(export,uri);if(!export)render();toast(if(export)"Exported $count projects. Keep this file outside the app." else "Restored $count projects",true)}
-        catch(e:Exception){AlertDialog.Builder(this).setTitle("Backup operation failed").setMessage(e.message).setPositiveButton("OK",null).show()}
+        val export=request==BACKUP_EXPORT
+        if(backupBusy)return
+        backupBusy=true
+        var count=0
+        store.durableAction({count=store.backup(export,uri)}){error->
+            backupBusy=false
+            if(alive()){
+                if(!export)render()
+                if(error==null)toast(if(export)"Exported $count projects. Keep this file outside the app." else "Restored $count projects",true)
+                else AlertDialog.Builder(this).setTitle("Backup operation incomplete").setMessage((error.message?:"Unknown error")+if(export)"" else "\nCheck the project list before retrying; imported copies may already exist.").setPositiveButton("OK",null).show()
+            }
+        }
     }
     override fun onTrimMemory(level:Int){super.onTrimMemory(level);if(initialized)diagnostics.maintain(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,false)}
-    override fun onPause(){saveUi.removeCallbacks(saveCheck);if(initialized){playback.onPause();persistSession();try{store.saveStatus(true)}catch(e:Exception){toast("Save request failed: "+e.message,true)}};super.onPause()}
+    override fun onPause(){saveUi.removeCallbacks(saveCheck);if(initialized){playback.onPause();persistSession();try{store.flushInBackground()}catch(e:Exception){toast("Save request failed: "+e.message,true)}};super.onPause()}
     override fun onResume(){super.onResume();if(initialized){playback.onResume();reportSaveError();saveUi.postDelayed(saveCheck,1000)}}
     private val saveUi=android.os.Handler(android.os.Looper.getMainLooper())
     private var lastSaveError:String?=null
@@ -368,7 +379,11 @@ class MainActivity : Activity() {
         dialog.setOnShowListener{dialog.getButton(-1).setOnClickListener{
             try{val a=width.text.toString().toInt();val b=height.text.toString().toInt()
                 if(a !in 2..3840||b !in 2..3840||a%2!=0||b%2!=0||a.toLong()*b>8294400L)throw NumberFormatException()
-                dialog.dismiss();exports.start(plan,a,b,audio.isChecked)
+                val includeAudio=audio.isChecked
+                dialog.dismiss()
+                store.durableAction({}){error->
+                    if(alive()){if(error==null)exports.start(plan,a,b,includeAudio) else toast("Save before export failed: "+error.message,true)}
+                }
             }catch(_:NumberFormatException){toast("Use even dimensions up to 4K UHD pixels",true)}
         }};dialog.show()
     }
@@ -380,7 +395,12 @@ class MainActivity : Activity() {
         val height=numberField(form,"Output height",maxOf(2,((h*scale).toInt()/2)*2))
         form.addView(label("Experimental H.264 video-only export. No sound. Two overlapping 1080p sources, up to 10 minutes. Requires flexible YUV encoder support.",13,colors[3]))
         AlertDialog.Builder(this).setTitle("Export composition without audio").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Render silent MP4"){_,_->
-            try{exports.startComposite(store.compositeExportPlan(selectedProject,width.text.toString().toInt(),height.text.toString().toInt()))}catch(e:Exception){toast(e.message?:"Export failed",true)}
+            try{
+                val plan=store.compositeExportPlan(selectedProject,width.text.toString().toInt(),height.text.toString().toInt())
+                store.durableAction({}){error->
+                    if(alive()){if(error==null)exports.startComposite(plan) else toast("Save before export failed: "+error.message,true)}
+                }
+            }catch(e:Exception){toast(e.message?:"Export failed",true)}
         }.show()
     }
     private fun transformDialog(clip:JSONObject){
