@@ -93,3 +93,30 @@ impl TimelineHistory{
  #[test]fn reorder_move_and_serialize(){let(mut p,mut h,m)=(Project::new("test".into()),TimelineHistory::default(),media());h.apply(&mut p,&m,append()).unwrap();h.apply(&mut p,&m,append()).unwrap();h.apply(&mut p,&m,Command::Reorder{id:2,index:0}).unwrap();assert_eq!(p.tracks[0].clips[0].id,2);h.apply(&mut p,&m,Command::AddTrack{name:"Overlay".into()}).unwrap();h.apply(&mut p,&m,Command::Move{id:1,track:1,start:0}).unwrap();assert_eq!(samples(&p,0).unwrap().len(),2);let loaded:Project=serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();assert_eq!(loaded,p);h.apply(&mut p,&m,Command::Undo).unwrap();h.apply(&mut p,&m,Command::Remove{id:2}).unwrap();assert!(!h.can_redo());}
  #[test]fn fractional_timebase(){let mut p=Project::new("test".into());p.fps_num=30000;p.fps_den=1001;assert_eq!(frame_to_us(&p,30).unwrap(),1_001_000);assert_eq!(duration_frames(&p,1001).unwrap(),30);}
 }
+
+#[derive(Serialize,Debug)]
+pub struct PreviewSegment<'a>{pub uri:&'a str,pub start_us:u64,pub end_us:u64,pub source_in_us:u64,pub source_out_us:u64}
+/// First vertical slice: contiguous single video track. Reject unsupported compositions instead of silently dropping layers.
+pub fn preview_plan<'a>(p:&'a Project,media:&[Media])->Result<Vec<PreviewSegment<'a>>>{
+ validate(p,media)?;
+ let mut nonempty=p.tracks.iter().filter(|t|!t.clips.is_empty());
+ let track=nonempty.next().ok_or("timeline is empty")?;
+ if nonempty.next().is_some(){return Err("multilayer playback not implemented yet");}
+ let mut clips:Vec<_>=track.clips.iter().collect();clips.sort_by_key(|c|c.start);
+ let mut end=0;let mut result=vec![];
+ for c in clips{
+  if c.start!=end{return Err("timeline gaps require future compositor");}
+  if !media.iter().any(|m|m.uri==c.media&&m.mime.starts_with("video/")){return Err("audio timeline playback not implemented yet");}
+  end=c.start.checked_add(c.duration).ok_or("timeline overflow")?;
+  let source_end=c.source_in.checked_add(c.duration).ok_or("source overflow")?;
+  let seg=PreviewSegment{uri:&c.media,start_us:frame_to_us(p,c.start)?,end_us:frame_to_us(p,end)?,source_in_us:frame_to_us(p,c.source_in)?,source_out_us:frame_to_us(p,source_end)?};
+  if seg.end_us>i64::MAX as u64||seg.source_out_us>i64::MAX as u64||seg.end_us<=seg.start_us||seg.source_out_us<=seg.source_in_us{return Err("unsupported timestamp range");}
+  result.push(seg);
+ }
+ Ok(result)
+}
+#[cfg(test)]mod plan_tests{
+ use super::*;
+ fn media()->Vec<Media>{vec![Media{uri:"content://v".into(),name:"v".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10000),width:None,height:None,rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}]}
+ #[test]fn trimmed_ranges(){let mut p=Project::new("p".into());let m=media();let mut h=TimelineHistory::default();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();h.apply(&mut p,&m,Command::Trim{id:1,source_in:30,duration:60}).unwrap();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();let plan=preview_plan(&p,&m).unwrap();assert_eq!(plan[0].source_in_us,1000000);assert_eq!(plan[0].source_out_us,3000000);assert_eq!(plan[1].start_us,2000000);h.apply(&mut p,&m,Command::Move{id:2,track:0,start:61}).unwrap();assert!(preview_plan(&p,&m).is_err());}
+}

@@ -9,6 +9,7 @@ final class VideoFrame {
  private VideoFrame(int w,int h,int rotation,int standard,int range,long pts,byte[] y,byte[] u,byte[] v){this.w=w;this.h=h;this.rotation=rotation;this.standard=standard;this.range=range;this.pts=pts;this.y=y;this.u=u;this.v=v;this.nativeId=0;}
  static VideoFrame nativeFrame(long[] m){return new VideoFrame(m);}
  private VideoFrame(long[] m){nativeId=m[0];w=(int)m[1];h=(int)m[2];rotation=(int)m[3];standard=(int)m[4];range=(int)m[5];pts=m[6];y=null;u=null;v=null;}
+ VideoFrame withPts(long timestamp){return nativeId==0?new VideoFrame(w,h,rotation,standard,range,timestamp,y,u,v):nativeFrame(new long[]{nativeId,w,h,rotation,standard,range,timestamp});}
  private static int get(MediaFormat a,MediaFormat b,String key,int fallback){try{if(a.containsKey(key))return a.getInteger(key);if(b.containsKey(key))return b.getInteger(key);}catch(RuntimeException ignored){}return fallback;}
  static VideoFrame copy(Image image,MediaFormat output,MediaFormat source,long pts){
   Rect c=image.getCropRect();int w=c.width(),h=c.height();

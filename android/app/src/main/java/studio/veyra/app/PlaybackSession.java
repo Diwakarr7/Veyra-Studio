@@ -10,6 +10,10 @@ final class PlaybackSession {
  final AtomicBoolean cancel=new AtomicBoolean(false);
  final String uri;
  private boolean paused=false;
+ private long rangeIn=-1,rangeOut,rangeStart,rangeEnd,lastSource=-1;
+ static final class RangeEnd extends CancellationException{}
+ synchronized void setRange(long in,long out,long start,long end){rangeIn=in;rangeOut=out;rangeStart=start;rangeEnd=end;lastSource=-1;}
+ synchronized long lastSource(){return lastSource;}
  private long revision=0;
  private long clockRevision=-1;
  PlaybackSession(String uri){this.uri=uri;}
@@ -23,6 +27,8 @@ final class PlaybackSession {
  }
  /** Blocks producer while paused; one in-flight copied frame, no unbounded UI queue. */
  synchronized void offer(VideoFrame frame,VulkanPreview target,boolean paced){
+  final long source=frame.pts;
+  if(rangeIn>=0){check();if(source>=rangeOut)throw new RangeEnd();if(source<rangeIn||source<=lastSource)return;long mapped=rangeStart+(source-rangeIn);if(mapped>=rangeEnd)throw new RangeEnd();frame=frame.withPts(mapped);}
   long pendingSince=System.nanoTime();
   while(true){
    check();
@@ -35,7 +41,7 @@ final class PlaybackSession {
    }
    long delay=paced?nativeDelayNs(frame.pts,System.nanoTime()):0;
    if(delay>0){waitForChange(Math.max(1,Math.min(10,delay/1_000_000)));continue;}
-   check();target.showFrame(frame);return;
+   check();target.showFrame(frame);lastSource=source;return;
   }
  }
  synchronized void drain(VulkanPreview target){

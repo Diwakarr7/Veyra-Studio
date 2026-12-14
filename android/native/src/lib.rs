@@ -121,7 +121,8 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env
   let mut history=slot.as_ref().filter(|(key,project,_)|key==&p&&*project==id).map(|(_,_,h)|h.clone()).unwrap_or_default();
   let e=c.entries.iter_mut().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
   history.apply(&mut e.project,&e.media,cmd)?;
-  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo()});
+  let (plan,preview_error)=match veyra_core::timeline::preview_plan(&e.project,&e.media){Ok(p)=>(serde_json::to_value(p)?,None),Err(e)=>(serde_json::Value::Null,Some(e))};
+  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo(),"preview_plan":plan,"preview_error":preview_error});
   if write{c.save(path)?;}
   *slot=Some((p,id,history));Ok(result)
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())

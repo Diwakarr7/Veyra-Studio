@@ -20,6 +20,7 @@ public final class MainActivity extends Activity {
  private static final java.util.concurrent.ExecutorService GPU_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
  private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
+ private static native String nativeTimeline(String path,long id,String request);
  private static native String nativeMedia(String path,long id,String mode,String input);
  private static final int MEDIA_PICK=4201;
  private static final java.util.concurrent.ExecutorService DECODE_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -64,6 +65,8 @@ public final class MainActivity extends Activity {
  }
  private VulkanPreview livePreview;
  private boolean videoPlaying=false;
+ private boolean timelineMode=false;
+ private org.json.JSONArray activePlan;
  private PlaybackSession playbackSession;
  private boolean scrubbing=false;
  private long playbackPositionUs=0;
@@ -103,12 +106,13 @@ public final class MainActivity extends Activity {
   playbackSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar bar,int progress,boolean user){}
    public void onStartTrackingTouch(SeekBar bar){scrubbing=true;}
-   public void onStopTrackingTouch(SeekBar bar){scrubbing=false;String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
+   public void onStopTrackingTouch(SeekBar bar){scrubbing=false;if(timelineMode&&activePlan!=null){long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startTimeline(activePlan,Math.min(seek,Math.max(0,playbackDurationUs-1)),videoPlaying);return;}String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
   });
-  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
+  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{if(timelineMode&&activePlan!=null){if(!videoPlaying){if(playbackSession!=null&&!playbackSession.cancel.get()){playbackSession.resume();videoPlaying=true;livePreview.setPlaying(true);playbackUi.post(playbackTicker);}else startTimeline(activePlan,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}return;}String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
   row.addView(action("Pause",false,this::pausePlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
  }
  private void startPlayback(String uri,long seekUs,boolean play){
+  timelineMode=false;activePlan=null;
   VulkanPreview target=livePreview;long id=selectedProject;if(target==null||id==0||!activityResumed)return;
   if(playbackSession!=null)playbackSession.close();
   if(decodeCancel!=null)decodeCancel.set(true);
@@ -145,13 +149,14 @@ public final class MainActivity extends Activity {
  private String savedPreview(long id){return previewPrefs().getString(previewKey(id),null);}
  private void forgetPreview(long id){previewPrefs().edit().remove(previewKey(id)).apply();}
  private void clearPreview(){
+  timelineMode=false;activePlan=null;
   stopPlayback();playbackPositionUs=0;playbackDurationUs=0;
   previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);
   if(selectedProject!=0)forgetPreview(selectedProject);
   if(livePreview!=null)livePreview.clearFrame();
  }
  private void restorePreview(){
-  if(!activityResumed||livePreview==null||selectedProject==0||!workspace.equals("Edit")||livePreview.hasFrame())return;
+  if(timelineMode||!activityResumed||livePreview==null||selectedProject==0||!workspace.equals("Edit")||livePreview.hasFrame())return;
   final long id=selectedProject;String uri=savedPreview(id);if(uri==null)return;
   JSONObject data=callProjects("open",id,"",0,0,0);if(data==null)return;
   boolean found=false;org.json.JSONArray entries=data.optJSONArray("entries");
@@ -165,7 +170,7 @@ public final class MainActivity extends Activity {
   requestPreview(uri,true);
  }
  private void render(){
-  stopPlayback();playbackSeek=null;playbackTime=null;playbackPositionUs=0;playbackDurationUs=0;
+  stopPlayback();timelineMode=false;activePlan=null;playbackSeek=null;playbackTime=null;playbackPositionUs=0;playbackDurationUs=0;
   previewRequest++;
   if(decodeCancel!=null)decodeCancel.set(true);
   persistSession();
@@ -182,7 +187,7 @@ public final class MainActivity extends Activity {
   for(String n:names){TextView t=action(n,n.equals(workspace),()->{workspace=n;render();});LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(wide?-1:-2,-2);lp.setMargins(dp(3),dp(3),dp(3),dp(3));nav.addView(t,lp);}
   ScrollView scroll=new ScrollView(this);body=column();body.setPadding(dp(12),dp(4),dp(12),dp(8));scroll.addView(body);content.addView(scroll,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
   body.addView(label(workspace,28,colors[2]));
-  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Decoder diagnostics",false,()->{if(livePreview!=null)new android.app.AlertDialog.Builder(this).setTitle("Decoder diagnostics").setMessage(livePreview.performanceSummary()).setNeutralButton("Share report",(d,i)->shareDiagnostics(livePreview==null?"":livePreview.performanceSummary())).setPositiveButton("OK",null).show();}));playbackControls();body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0)mediaLibrary();restorePreview();}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
+  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Decoder diagnostics",false,()->{if(livePreview!=null)new android.app.AlertDialog.Builder(this).setTitle("Decoder diagnostics").setMessage(livePreview.performanceSummary()).setNeutralButton("Share report",(d,i)->shareDiagnostics(livePreview==null?"":livePreview.performanceSummary())).setPositiveButton("OK",null).show();}));playbackControls();body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0){timelinePanel();mediaLibrary();}restorePreview();}else{body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this workspace.",15,colors[3]));}}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
  private void settings(){body.addView(action("Run engine diagnostics",true,this::combinedDiagnostics));body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("Trim idle GPU textures",false,()->GPU_EXEC.execute(()->{nativeGpuTrim();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Idle textures released",Toast.LENGTH_SHORT).show();});})));body.addView(action("Release GPU resources",false,()->{GPU_EXEC.execute(()->{nativeGpuRelease();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"GPU context released",Toast.LENGTH_SHORT).show();});});}));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
@@ -413,6 +418,95 @@ public final class MainActivity extends Activity {
    });
   });
  }
+
+ private JSONObject timelineCall(JSONObject req){
+  try{JSONObject result=new JSONObject(nativeTimeline(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),selectedProject,req.toString()));if(result.has("error"))throw new IllegalArgumentException(result.optString("error"));return result;}
+  catch(Exception e){Toast.makeText(this,String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();return null;}
+ }
+ private JSONObject command(String action,Object... pairs){
+  JSONObject j=new JSONObject();try{j.put("action",action);for(int i=0;i<pairs.length;i+=2)j.put((String)pairs[i],pairs[i+1]);}catch(org.json.JSONException e){throw new IllegalArgumentException(e);}return j;
+ }
+ private void editTimeline(JSONObject req){stopPlayback();if(timelineCall(req)!=null)render();}
+ private void appendToTrack(String uri){
+  JSONObject data=timelineCall(command("list"));if(data==null)return;
+  org.json.JSONArray tracks=data.optJSONObject("project").optJSONArray("tracks");if(tracks==null||tracks.length()==0){Toast.makeText(this,"Add a track first",Toast.LENGTH_SHORT).show();return;}
+  String[] names=new String[tracks.length()];for(int i=0;i<names.length;i++)names[i]=tracks.optJSONObject(i).optString("name");
+  new android.app.AlertDialog.Builder(this).setTitle("Append to track").setItems(names,(d,i)->editTimeline(command("append","track",i,"uri",uri))).show();
+ }
+ private String mediaName(String uri,JSONObject catalog){org.json.JSONArray es=catalog==null?null:catalog.optJSONArray("entries");if(es!=null)for(int i=0;i<es.length();i++){JSONObject e=es.optJSONObject(i);if(e==null||e.optLong("id")!=selectedProject)continue;org.json.JSONArray ms=e.optJSONArray("media");if(ms!=null)for(int k=0;k<ms.length();k++){JSONObject m=ms.optJSONObject(k);if(m!=null&&uri.equals(m.optString("uri")))return m.optString("name","Clip");}}return "Clip";}
+ private void timelinePanel(){
+  JSONObject data=timelineCall(command("list"));if(data==null)return;JSONObject project=data.optJSONObject("project");if(project==null)return;
+  org.json.JSONArray tracks=project.optJSONArray("tracks");if(tracks==null)return;
+  JSONObject catalog=callProjects("open",selectedProject,"",0,0,0);
+  body.addView(label("Timeline · "+data.optLong("duration_frames")+" frames",20,colors[2]));
+  LinearLayout tools=new LinearLayout(this);HorizontalScrollView hs=new HorizontalScrollView(this);hs.addView(tools);body.addView(hs);
+  tools.addView(action("+ Track",true,()->nameDialog("Track name","Track "+(tracks.length()+1),name->editTimeline(command("add_track","name",name)))));
+  if(data.optBoolean("can_undo"))tools.addView(action("Undo",true,()->editTimeline(command("undo"))));
+  if(data.optBoolean("can_redo"))tools.addView(action("Redo",true,()->editTimeline(command("redo"))));
+  org.json.JSONArray plan=data.optJSONArray("preview_plan");
+  if(plan!=null&&plan.length()>0)tools.addView(action("Play timeline",true,()->startTimeline(plan,0,true)));
+  else body.addView(label("Timeline playback: "+data.optString("preview_error","unavailable"),13,colors[3]));
+  for(int ti=0;ti<tracks.length();ti++){
+   JSONObject track=tracks.optJSONObject(ti);if(track==null)continue;final int trackIndex=ti;
+   body.addView(label(track.optString("name"),15,colors[2]));LinearLayout clips=new LinearLayout(this);HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.addView(clips);body.addView(scroll);
+   org.json.JSONArray arr=track.optJSONArray("clips");if(arr==null||arr.length()==0){clips.addView(label("Empty track",13,colors[3]));continue;}
+   for(int ci=0;ci<arr.length();ci++){JSONObject c=arr.optJSONObject(ci);if(c==null)continue;final int index=ci;
+    long len=c.optLong("duration");String name=mediaName(c.optString("media"),catalog);
+    TextView tile=action(name+" · "+len+"f\n"+c.optLong("start")+" → "+(c.optLong("start")+len),true,()->clipMenu(c,trackIndex,index,arr,tracks.length()));
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp((int)Math.min(260,Math.max(110,len/2))),-2);lp.setMargins(dp(2),dp(2),dp(2),dp(2));clips.addView(tile,lp);
+   }
+  }
+ }
+ private void timelineNumbers(String title,String[] names,long[] initial,java.util.function.Consumer<long[]> accept){
+  LinearLayout form=column();EditText[] fields=new EditText[names.length];for(int i=0;i<names.length;i++){form.addView(label(names[i],14,colors[2]));fields[i]=new EditText(this);fields[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER);fields[i].setText(Long.toString(initial[i]));form.addView(fields[i]);}
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(form).setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+  dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{try{long[] values=new long[fields.length];for(int i=0;i<values.length;i++){values[i]=Long.parseLong(fields[i].getText().toString());if(values[i]<0)throw new NumberFormatException();}dialog.dismiss();accept.accept(values);}catch(NumberFormatException e){Toast.makeText(this,"Enter non-negative frame numbers",Toast.LENGTH_SHORT).show();}}));dialog.show();
+ }
+ private void clipMenu(JSONObject c,int track,int index,org.json.JSONArray clips,int trackCount){
+  long id=c.optLong("id"),start=c.optLong("start"),len=c.optLong("duration");
+  String[] options={"Trim source range","Split at timeline frame","Move to track / frame","Reorder on track (compact)","Merge with next","Remove clip"};
+  new android.app.AlertDialog.Builder(this).setTitle("Clip #"+id).setItems(options,(d,i)->{
+   switch(i){
+    case 0:timelineNumbers("Trim",new String[]{"Source in (frames)","Duration (frames)"},new long[]{c.optLong("source_in"),len},v->editTimeline(command("trim","id",id,"source_in",v[0],"duration",v[1])));break;
+    case 1:timelineNumbers("Split",new String[]{"Timeline frame"},new long[]{start+len/2},v->editTimeline(command("split","id",id,"at",v[0])));break;
+    case 2:timelineNumbers("Move",new String[]{"Track number (1–"+trackCount+")","Start frame"},new long[]{track+1,start},v->{if(v[0]<1||v[0]>trackCount){Toast.makeText(this,"Invalid track",Toast.LENGTH_SHORT).show();return;}editTimeline(command("move","id",id,"track",v[0]-1,"start",v[1]));});break;
+    case 3:timelineNumbers("Reorder",new String[]{"Clip position (1–"+clips.length()+")"},new long[]{index+1},v->{if(v[0]<1||v[0]>clips.length()){Toast.makeText(this,"Invalid position",Toast.LENGTH_SHORT).show();return;}editTimeline(command("reorder","id",id,"index",v[0]-1));});break;
+    case 4:JSONObject next=clips.optJSONObject(index+1);if(next!=null)editTimeline(command("merge","left",id,"right",next.optLong("id")));else Toast.makeText(this,"No next clip",Toast.LENGTH_SHORT).show();break;
+    case 5:new android.app.AlertDialog.Builder(this).setTitle("Remove clip?").setMessage("Original media remains unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(x,w)->editTimeline(command("remove","id",id))).show();break;
+   }
+  }).show();
+ }
+ private void startTimeline(org.json.JSONArray plan,long seek,boolean play){
+  VulkanPreview target=livePreview;if(target==null||!activityResumed||plan.length()==0)return;
+  stopPlayback();if(decodeCancel!=null)decodeCancel.set(true);
+  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession("timeline");
+  timelineMode=true;activePlan=plan;playbackDurationUs=plan.optJSONObject(plan.length()-1).optLong("end_us");playbackPositionUs=seek;
+  playbackSession=play?session:null;decodeCancel=session.cancel;videoPlaying=play;target.setPlaying(play);target.clearFrame();target.setPlaying(play);
+  playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
+  DECODE_EXEC.execute(()->{
+   if(session.cancel.get())return;DECODE_BUSY.set(true);
+   try{
+    for(int i=0;i<plan.length();i++){
+     JSONObject seg=plan.getJSONObject(i);long start=seg.getLong("start_us"),end=seg.getLong("end_us"),in=seg.getLong("source_in_us"),out=seg.getLong("source_out_us");
+     if(seek>=end)continue;if(session.cancel.get())throw new java.util.concurrent.CancellationException();
+     long source=Math.min(out-1,in+Math.max(0,seek-start));android.net.Uri uri=android.net.Uri.parse(seg.getString("uri"));session.setRange(in,out,start,end);
+     try{NativeVideo.stream(getApplicationContext(),uri,session,target,source,play);}
+     catch(PlaybackSession.RangeEnd done){}
+     catch(java.util.concurrent.CancellationException e){throw e;}
+     catch(Exception|UnsatisfiedLinkError e){
+      if(session.cancel.get())throw new java.util.concurrent.CancellationException();if(target.failed())throw new IllegalStateException("Preview surface unavailable",e);
+      target.setBackend("Java fallback");target.setDecoderDiagnostic("Timeline Java fallback — "+e.getMessage());
+      long last=session.lastSource();long resume=Math.max(source,last<0?source:last+1);
+      if(resume<out)try{VideoDecode.stream(getApplicationContext(),uri,session.cancel,f->session.offer(f,target,play),resume,play);}catch(PlaybackSession.RangeEnd done){}
+     }
+     session.drain(target);if(!play)break;
+    }
+   }catch(java.util.concurrent.CancellationException ignored){}
+   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Timeline: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+   finally{session.close();DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){playbackSession=null;videoPlaying=false;target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
+  });
+ }
+
  private void mediaLibrary(){
   final long id=selectedProject;
   body.addView(label("Project media",20,colors[2]));body.addView(action("+ Import media",true,this::pickMedia));
@@ -436,6 +530,7 @@ public final class MainActivity extends Activity {
    card.addView(label(details,13,colors[3]));TextView status=label("Checking source…",13,colors[3]);card.addView(status);
    MEDIA_EXEC.execute(()->{boolean ok=MediaProbe.accessible(getApplicationContext(),uri);runOnUiThread(()->{if(!isDestroyed()&&status.isAttachedToWindow())status.setText(ok?"Source available":"Missing or inaccessible source — import again");});});
    if(m.optString("mime").startsWith("video/")){card.addView(action("Preview video frame",true,()->{playbackDurationUs=Math.max(0,m.optLong("duration_ms"))*1000L;previewVideo(uri);}));card.addView(action("Test video decoder",true,()->testDecoder(uri,name)));}
+   if(m.optString("mime").startsWith("video/")||m.optString("mime").startsWith("audio/"))card.addView(action("+ Add to timeline",true,()->appendToTrack(uri)));
    card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);if(uri.equals(savedPreview(id)))forgetPreview(id);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
   }
  }
@@ -460,7 +555,7 @@ public final class MainActivity extends Activity {
   });
  }
 
- private void previewVideo(String uri){stopPlayback();playbackPositionUs=0;requestPreview(uri,false);}
+ private void previewVideo(String uri){stopPlayback();timelineMode=false;activePlan=null;playbackPositionUs=0;requestPreview(uri,false);}
  private void requestPreview(String uri,boolean restoring){
   final VulkanPreview target=livePreview;final long id=selectedProject;
   if(target==null||id==0||!activityResumed)return;
