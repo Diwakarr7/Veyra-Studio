@@ -157,12 +157,12 @@ public final class MainActivity extends Activity {
    try{
     try{
      if(useNative)NativeVideo.stream(getApplicationContext(),android.net.Uri.parse(uri),session,target,seekUs,play);
-     else{target.setBackend("Java MediaCodec compatibility");target.setDecoderDiagnostic("Compatibility decoder selected");VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),seekUs,play);}
+     else{target.setBackend("Kotlin MediaCodec compatibility");target.setDecoderDiagnostic("Compatibility decoder selected");VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),seekUs,play);}
     }catch(java.util.concurrent.CancellationException e){throw e;}
     catch(Exception | UnsatisfiedLinkError e){
      if(!useNative)throw e;
      if(session.cancel.get())throw new java.util.concurrent.CancellationException();
-     target.setBackend("Java fallback");
+     target.setBackend("MediaCodec fallback");
      target.setDecoderDiagnostic("Java fallback — "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage()));
      session.resetTiming();
      long resume=target.position();
@@ -672,13 +672,13 @@ public final class MainActivity extends Activity {
      JSONObject seg=plan.getJSONObject(i);long start=seg.getLong("start_us"),end=seg.getLong("end_us"),in=seg.getLong("source_in_us"),out=seg.getLong("source_out_us");
      if(seek>=end)continue;if(session.cancel.get())throw new java.util.concurrent.CancellationException();
      long source=Math.min(out-1,in+Math.max(0,seek-start));android.net.Uri uri=android.net.Uri.parse(seg.getString("uri"));session.setRange(in,out,start,end);
-     try{if(useNative)NativeVideo.stream(getApplicationContext(),uri,session,target,source,play);else{target.setBackend("Java MediaCodec compatibility");target.setDecoderDiagnostic("Timeline compatibility decoder selected");VideoDecode.stream(getApplicationContext(),uri,session.cancel,f->session.offer(f,target,play),source,play);}}
+     try{if(useNative)NativeVideo.stream(getApplicationContext(),uri,session,target,source,play);else{target.setBackend("Kotlin MediaCodec compatibility");target.setDecoderDiagnostic("Timeline compatibility decoder selected");VideoDecode.stream(getApplicationContext(),uri,session.cancel,f->session.offer(f,target,play),source,play);}}
      catch(PlaybackSession.RangeEnd done){}
      catch(java.util.concurrent.CancellationException e){throw e;}
      catch(Exception|UnsatisfiedLinkError e){
       if(!useNative)throw e;
       if(session.cancel.get())throw new java.util.concurrent.CancellationException();if(target.failed())throw new IllegalStateException("Preview surface unavailable",e);
-      target.setBackend("Java fallback");target.setDecoderDiagnostic("Timeline Java fallback — "+e.getMessage());
+      target.setBackend("MediaCodec fallback");target.setDecoderDiagnostic("Timeline MediaCodec fallback — "+e.getMessage());
       long last=session.lastSource();long resume=Math.max(source,last<0?source:last+1);
       if(resume<out)try{VideoDecode.stream(getApplicationContext(),uri,session.cancel,f->session.offer(f,target,play),resume,play);}catch(PlaybackSession.RangeEnd done){}
      }
