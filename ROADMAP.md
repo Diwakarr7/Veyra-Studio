@@ -147,3 +147,6 @@ Build 50 passed. Move catalog operations, timeline commands, render plans, bound
 
 ### 7A.4.5D Kotlin export controller
 Move Media3 and offline composite export orchestration, cancellation, progress, private staging, state restoration and SAF destination handling into ExportController. Retain shared decoder executor and UI-thread state, serial save worker, original output formats and renderer adapters. Both export paths now protect an unsaved previous output instead of deleting it. MainActivity retains options dialogs and delegates lifecycle/result routing. Internal CI; physical acceptance still pending.
+
+### 7A.4.5E Kotlin transport controller
+Build 51 failed Kotlin compilation due to ProjectStore accessibility URI signature; corrected to String as required by MediaProbe and existing call site. Move preview transport, decoder ownership, source/timeline/composite playback, seeking, audio preview, lifecycle, restoration and decoder diagnostics to Kotlin PlaybackController. Keep one shared serial decoder worker for export and still composition preview; preserve existing native fallback, rational timeline mapping and 50 ms UI ticker. No new playback timing algorithm. Java activity retains UI controls and delegates. Internal CI and consolidated device acceptance pending.

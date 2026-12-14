@@ -98,7 +98,7 @@ class ProjectStore(context: Context) {
             }
         }
     }
-    fun checkAccessible(uri:Uri,callback:java.util.function.Consumer<Boolean>){
+    fun checkAccessible(uri:String,callback:java.util.function.Consumer<Boolean>){
         mediaWorker.execute{
             val available=try{MediaProbe.accessible(app,uri)}catch(_:Exception){false}
             ui.post{callback.accept(available)}
