@@ -70,7 +70,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
     uploaded=wanted;presentedPts=-1;
    }
   }
-  if(uploaded!=null&&uploaded==wanted&&presentedPts==uploaded.pts&&!playing&&previous>0){WORKER.schedule(()->tick(token,started,previous),100,TimeUnit.MILLISECONDS);return;}
+  if(uploaded!=null&&uploaded==wanted&&presentedPts==uploaded.pts&&previous>0){WORKER.schedule(()->tick(token,started,previous),playing?5:25,TimeUnit.MILLISECONDS);return;}
   long frames=nativeFrame(width,height);
   if(frames<0){renderFailed=true;message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
   long elapsed=System.nanoTime()-started;
@@ -78,7 +78,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
    double fps=frames*1e9/Math.max(1,elapsed);
    message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
   }
-  long delay=Math.max(0,(uploaded!=null? (playing?5_000_000L:100_000_000L):33_333_333L)-(System.nanoTime()-begin));
+  long delay=Math.max(0,(uploaded!=null? (playing?5_000_000L:25_000_000L):33_333_333L)-(System.nanoTime()-begin));
   WORKER.schedule(()->tick(token,started,frames),delay,TimeUnit.NANOSECONDS);
  }
 }

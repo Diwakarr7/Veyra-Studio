@@ -64,6 +64,8 @@ public final class MainActivity extends Activity {
  }
  private VulkanPreview livePreview;
  private boolean videoPlaying=false;
+ private PlaybackSession playbackSession;
+ private boolean scrubbing=false;
  private long playbackPositionUs=0;
  private SeekBar playbackSeek;
  private TextView playbackTime;
@@ -74,12 +76,25 @@ public final class MainActivity extends Activity {
   if(livePreview==null||playbackSeek==null)return;
   long p=livePreview.position();if(p>=0)playbackPositionUs=p;
   playbackTime.setText(timeText(playbackPositionUs)+" / "+timeText(playbackDurationUs)+(videoPlaying?" · Playing":" · Paused"));
-  if(playbackDurationUs>0)playbackSeek.setProgress((int)Math.min(1000,Math.max(0,playbackPositionUs*1000.0/playbackDurationUs)));
+  if(playbackDurationUs>0&&!scrubbing)playbackSeek.setProgress((int)Math.min(1000,Math.max(0,playbackPositionUs*1000.0/playbackDurationUs)));
  }
  private void stopPlayback(){
+  if(playbackSession!=null){playbackSession.close();playbackSession=null;previewRequest++;}
   if(videoPlaying&&decodeCancel!=null)decodeCancel.set(true);
   videoPlaying=false;if(livePreview!=null)livePreview.setPlaying(false);
   playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();
+ }
+ private void pausePlayback(){
+  if(playbackSession!=null&&videoPlaying)playbackSession.pause();
+  videoPlaying=false;if(livePreview!=null)livePreview.setPlaying(false);
+  playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();
+ }
+ private void resumePlayback(String uri){
+  if(playbackSession!=null&&uri.equals(playbackSession.uri)&&!playbackSession.cancel.get()){
+   playbackSession.resume();videoPlaying=true;if(livePreview!=null)livePreview.setPlaying(true);
+   playbackUi.removeCallbacks(playbackTicker);playbackUi.post(playbackTicker);return;
+  }
+  startPlayback(uri,playbackDurationUs>0&&playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);
  }
  private final Runnable playbackTicker=new Runnable(){public void run(){updatePlaybackUi();if(videoPlaying)playbackUi.postDelayed(this,200);}};
  private void playbackControls(){
@@ -87,39 +102,28 @@ public final class MainActivity extends Activity {
   playbackSeek=new SeekBar(this);playbackSeek.setMax(1000);body.addView(playbackSeek);
   playbackSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar bar,int progress,boolean user){}
-   public void onStartTrackingTouch(SeekBar bar){}
-   public void onStopTrackingTouch(SeekBar bar){String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
+   public void onStartTrackingTouch(SeekBar bar){scrubbing=true;}
+   public void onStopTrackingTouch(SeekBar bar){scrubbing=false;String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
   });
-  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)startPlayback(uri,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}),new LinearLayout.LayoutParams(0,-2,1));
-  row.addView(action("Pause",false,this::stopPlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
+  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)resumePlayback(uri);}),new LinearLayout.LayoutParams(0,-2,1));
+  row.addView(action("Pause",false,this::pausePlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
  }
  private void startPlayback(String uri,long seekUs,boolean play){
   VulkanPreview target=livePreview;long id=selectedProject;if(target==null||id==0||!activityResumed)return;
+  if(playbackSession!=null)playbackSession.close();
   if(decodeCancel!=null)decodeCancel.set(true);
-  final long token=++previewRequest;final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
+  final long token=++previewRequest;final PlaybackSession session=new PlaybackSession(uri);
+  playbackSession=play?session:null;decodeCancel=session.cancel;
   videoPlaying=play;target.setPlaying(play);playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
   DECODE_EXEC.execute(()->{
-   if(cancel.get())return;
+   if(session.cancel.get())return;
    DECODE_BUSY.set(true);
    try{
-    final long[] origin={Long.MIN_VALUE,0};
-    VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),cancel,frame->{
-     if(cancel.get())throw new java.util.concurrent.CancellationException();
-     if(origin[0]==Long.MIN_VALUE){origin[0]=frame.pts;origin[1]=System.nanoTime();}
-     if(play){long due=origin[1]+Math.max(0,frame.pts-origin[0])*1000L;while(!cancel.get()&&System.nanoTime()<due){try{Thread.sleep(2);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException();}}}
-     if(cancel.get())throw new java.util.concurrent.CancellationException();
-     // One pending frame, one displayed frame. Never queue an unbounded series of UI callbacks.
-     long deadline=System.nanoTime()+2_000_000_000L;
-     while(target.pending()&&!cancel.get()&&!target.failed()&&System.nanoTime()<deadline){try{Thread.sleep(2);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException();}}
-     if(cancel.get())throw new java.util.concurrent.CancellationException();
-     if(target.failed()||target.pending())throw new IllegalStateException("Preview surface unavailable");
-     target.showFrame(frame);
-    },seekUs,play);
-    long deadline=System.nanoTime()+2_000_000_000L;
-    while(target.pending()&&!cancel.get()&&!target.failed()&&System.nanoTime()<deadline)Thread.sleep(2);
+    VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),seekUs,play);
+    session.drain(target);
    }catch(java.util.concurrent.CancellationException ignored){}
-   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
-   finally{DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){videoPlaying=false;target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
+   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+   finally{session.close();DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){playbackSession=null;videoPlaying=false;target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
   });
  }
 
@@ -414,7 +418,7 @@ public final class MainActivity extends Activity {
  }
 
  private void testDecoder(String uri,String name){
-  if(videoPlaying){stopPlayback();Toast.makeText(this,"Playback paused; tap decoder test again",Toast.LENGTH_SHORT).show();return;}
+  if(playbackSession!=null||videoPlaying){stopPlayback();Toast.makeText(this,"Playback stopped; tap decoder test again",Toast.LENGTH_SHORT).show();return;}
   if(!DECODE_BUSY.compareAndSet(false,true)){Toast.makeText(this,"A decoder test is already running",Toast.LENGTH_SHORT).show();return;}
   final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
   android.app.AlertDialog progress=new android.app.AlertDialog.Builder(this).setTitle("Decoding "+name).setMessage("Testing up to 30 video frames. No source changes.").setNegativeButton("Cancel",(d,w)->cancel.set(true)).create();
