@@ -62,3 +62,5 @@ impl Context {
  Ok(json!({"adapter":self.info.name,"backend":"Vulkan","driver":self.info.driver,"device_type":format!("{:?}",self.info.device_type),"max_texture_dimension":self.max_texture,"width":W,"height":H,"pixels":pixels,"verified":true,"context_generation":self.generation,"frames_rendered":self.frames,"render_readback_ms":start.elapsed().as_secs_f64()*1000.0,"pool_hits":stats.hits,"pool_misses":stats.misses,"pool_evictions":stats.evictions,"pool_bytes":stats.bytes,"pool_peak":stats.peak,"pool_count":stats.count,"pool_budget":stats.budget}))
  }
 }
+
+pub fn compositor_smoke()->Result<Value,String>{let mut guard=CONTEXT.lock().map_err(|_|"GPU context lock poisoned")?;if guard.is_none(){*guard=Some(pollster::block_on(init())?);}let c=guard.as_ref().unwrap();super::compositor::smoke(&c.device,&c.queue)}

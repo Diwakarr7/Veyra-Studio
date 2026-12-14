@@ -52,3 +52,5 @@ pub mod video_planes;
 pub mod timeline;
 
 pub mod audio;
+
+pub mod compositor;

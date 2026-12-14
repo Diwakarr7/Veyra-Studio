@@ -127,3 +127,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env
   *slot=Some((p,id,history));Ok(result)
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+mod compositor;
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositorSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::compositor_smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"Compositor rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
