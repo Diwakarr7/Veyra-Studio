@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle state){super.onCreate(state);
   try{System.loadLibrary("veyra_android");prefs=getSharedPreferences("appearance",MODE_PRIVATE);
    JSONObject j=new JSONObject(prefs.getString("settings","{}"));theme=j.optString("theme","Midnight");accent=j.optString("accent","Violet");scale=j.optInt("scale",100);compact=j.optBoolean("compact",false);
-   if(state!=null){workspace=state.getString("workspace","Projects");selectedProject=state.getLong("selectedProject");mediaPickerProject=state.getLong("mediaPickerProject");}render();showUpdatedNotice();
+   restoreSession(state);render();showUpdatedNotice();
   }catch(Exception|LinkageError e){TextView v=new TextView(this);v.setText("Veyra Studio: startup error");setContentView(v);}
  }
  @Override protected void onSaveInstanceState(Bundle out){out.putString("workspace",workspace);out.putLong("selectedProject",selectedProject);out.putLong("mediaPickerProject",mediaPickerProject);super.onSaveInstanceState(out);}
@@ -42,8 +42,26 @@ public final class MainActivity extends Activity {
  private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
  private TextView label(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextColor(color);t.setTextSize(size*scale/100f);t.setPadding(dp(12),dp(compact?6:10),dp(12),dp(compact?6:10));return t;}
  private TextView action(String s,boolean active,Runnable r){TextView t=label(s,15,active?colors[4]:colors[2]);t.setBackground(bg(colors[1],12));t.setGravity(Gravity.CENTER_VERTICAL);t.setMinHeight(dp(48));t.setOnClickListener(v->r.run());t.setFocusable(true);return t;}
+ private void restoreSession(Bundle state){
+  SharedPreferences session=getSharedPreferences("session",MODE_PRIVATE);
+  workspace=state!=null?state.getString("workspace","Projects"):session.getString("workspace","Projects");
+  selectedProject=state!=null?state.getLong("selectedProject"):session.getLong("selectedProject",0);
+  mediaPickerProject=state!=null?state.getLong("mediaPickerProject"):session.getLong("mediaPickerProject",0);
+  if(!java.util.Arrays.asList(nativeWorkspaces().split("\\\\|")).contains(workspace))workspace="Projects";
+  if(selectedProject!=0){
+   try{
+    JSONObject req=new JSONObject();req.put("action","open");req.put("id",selectedProject);
+    JSONObject result=new JSONObject(nativeProjects(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),req.toString()));
+    if(result.has("error")||result.optLong("selected",0)!=selectedProject){selectedProject=0;workspace="Projects";}
+   }catch(Exception e){selectedProject=0;workspace="Projects";}
+  }else if(!workspace.equals("Projects")&&!workspace.equals("Settings"))workspace="Projects";
+ }
+ private void persistSession(){
+  getSharedPreferences("session",MODE_PRIVATE).edit().putLong("selectedProject",selectedProject).putString("workspace",workspace).putLong("mediaPickerProject",mediaPickerProject).apply();
+ }
  private VulkanPreview livePreview;
  private void render(){
+  persistSession();
   if(livePreview!=null){livePreview.dispose();livePreview=null;}
   colors=nativePalette(nativeSettings(theme,accent,scale,compact));if(colors==null||colors.length!=5)throw new IllegalStateException("palette");
   root=column();root.setBackgroundColor(colors[0]);root.setPadding(dp(16),dp(12),dp(16),dp(12));
@@ -68,7 +86,7 @@ public final class MainActivity extends Activity {
   if(result.has("error")){Toast.makeText(this,result.getString("error"),Toast.LENGTH_LONG).show();return null;}return result;
   }catch(Exception e){Toast.makeText(this,"Project operation failed",Toast.LENGTH_LONG).show();return null;}
  }
- private void mutate(String action,long id,String name){if(callProjects(action,id,name,0,0,0)!=null){if(action.equals("delete")&&selectedProject==id)selectedProject=0;render();}}
+ private void mutate(String action,long id,String name){if(callProjects(action,id,name,0,0,0)!=null){if(action.equals("delete")&&selectedProject==id){selectedProject=0;workspace="Projects";}render();}}
  private void nameDialog(String title,String initial,java.util.function.Consumer<String> accept){EditText input=new EditText(this);input.setSingleLine(true);input.setText(initial);new android.app.AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->accept.accept(input.getText().toString())).show();}
  private void createProject(){compositionDialog(0,null);}
  private EditText numberField(LinearLayout form,String title,int value){
@@ -212,7 +230,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,android.content.Intent data){
   super.onActivityResult(request,result,data);
-  if(request==MEDIA_PICK){if(result==RESULT_OK&&data!=null)importPickedMedia(data,mediaPickerProject);mediaPickerProject=0;return;}
+  if(request==MEDIA_PICK){if(result==RESULT_OK&&data!=null)importPickedMedia(data,mediaPickerProject);mediaPickerProject=0;persistSession();return;}
   if((request!=BACKUP_EXPORT&&request!=BACKUP_IMPORT)||result!=RESULT_OK||data==null||data.getData()==null)return;
   android.net.Uri uri=data.getData();
   if(request==BACKUP_IMPORT){new android.app.AlertDialog.Builder(this).setTitle("Restore project backup").setMessage("Import copies of all projects, including archived and trashed projects. Existing projects will not be overwritten. Repeated imports create copies.").setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->performBackup(request,uri)).show();}else performBackup(request,uri);
@@ -234,7 +252,7 @@ public final class MainActivity extends Activity {
 
  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)GPU_EXEC.execute(()->nativeGpuRelease());else GPU_EXEC.execute(()->nativeGpuTrim());}
 
- @Override protected void onPause(){if(livePreview!=null)livePreview.pause();super.onPause();}
+ @Override protected void onPause(){persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();if(livePreview!=null)livePreview.resume();}
  @Override protected void onDestroy(){if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
 
@@ -243,13 +261,13 @@ public final class MainActivity extends Activity {
   if(result.has("error"))throw new java.io.IOException(result.getString("error"));return result;
  }
  private void pickMedia(){
-  if(selectedProject==0)return;mediaPickerProject=selectedProject;
+  if(selectedProject==0)return;mediaPickerProject=selectedProject;persistSession();
   android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
   intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType("*/*");
   intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,new String[]{"video/*","audio/*","image/*"});
   intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,true);
   intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION|android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-  try{startActivityForResult(intent,MEDIA_PICK);}catch(Exception e){mediaPickerProject=0;Toast.makeText(this,"File picker unavailable",Toast.LENGTH_LONG).show();}
+  try{startActivityForResult(intent,MEDIA_PICK);}catch(Exception e){mediaPickerProject=0;persistSession();Toast.makeText(this,"File picker unavailable",Toast.LENGTH_LONG).show();}
  }
  private void importPickedMedia(android.content.Intent data,long id){
   if(id==0)return;
