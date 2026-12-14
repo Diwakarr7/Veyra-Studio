@@ -175,3 +175,6 @@ Draft ADR-005–009 immediately before relevant implementation using device evid
 
 ### 1A.1A — Isolated session core
 Introduce catalog-wide ProjectSession with Arc immutable snapshots, checked revisions, independent playback generation, transactional catalog/media/timeline operations and existing bounded timeline history. Preserve JSON schema; no Android/JNI integration or disk writes changed yet. Media and settings changes conservatively invalidate affected history. Persistence acknowledgements, journal, lifecycle and baseline device gate remain open. Add host tests for snapshot isolation, rollback, no-op revision, rename generation, undo/redo and schema parity. Internal CI only.
+
+### 1A.2A — Persistence primitives
+Add bounded coalescing snapshot queue (450 ms debounce, 2 s maximum delay), serialized revision-aware writer, atomic recovery snapshot before main catalog replacement, fail-closed recovery, save acknowledgements and host interruption/coalescing tests. Existing catalog JSON unchanged. No actual background thread or JNI wiring yet; exclusive ownership required before integration. Unjournaled edits may be lost on sudden process death. Journal is full snapshot, not per-command WAL. Internal CI only.

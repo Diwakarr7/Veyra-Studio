@@ -34,6 +34,12 @@ impl ProjectSession {
         SessionSnapshot{catalog:Arc::clone(&self.catalog),revision:self.revision,playback_generation:self.playback_generation}
     }
     pub fn persisted_revision(&self)->u64 { self.persisted_revision }
+    /// Acknowledge only a completed save from this session's writer.
+    pub(crate) fn acknowledge(&mut self, revision:u64)->io::Result<()> {
+        if revision>self.revision { return Err(invalid("future persistence revision")); }
+        self.persisted_revision=self.persisted_revision.max(revision);
+        Ok(())
+    }
     pub fn dirty(&self)->bool { self.revision!=self.persisted_revision }
     pub fn can_undo(&self,id:u64)->bool { self.history.get(&id).is_some_and(TimelineHistory::can_undo) }
     pub fn can_redo(&self,id:u64)->bool { self.history.get(&id).is_some_and(TimelineHistory::can_redo) }
