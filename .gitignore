@@ -1,2 +1,4 @@
 /target/
 *.veyra.tmp
+
+/android/.kotlin/

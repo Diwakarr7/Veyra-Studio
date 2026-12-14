@@ -86,3 +86,6 @@ Build 30 remains the published physical-test baseline; defer optional device che
 
 ### 7B.2–7B.3 first interactive vertical slice
 Edit workspace provides track/clip controls, append, trim, split, move, compact reorder, merge, remove, undo/redo through Rust JNI. Rust preview plan explicitly supports contiguous single video track only; rejects gaps, audio-only and multiple populated tracks until compositor/audio work. Shared playback clock and mapped frame timestamps, exclusive trim boundary, native-first fallback, clip transitions and timeline seek/pause/resume. No audio, compositor, export, drag gestures or Kotlin migration yet. Internal build; device validation deferred. 
+
+### 7A.4.1 Kotlin migration foundation
+Pin Kotlin 2.1.21 with AGP 8.7.2 and existing Gradle 8.9/JDK 17 (one patch change to align documented compatibility). Migrate EngineDiagnostics, VideoFrame and MediaProbe to Kotlin preserving Java static entry points and public frame fields; keep native JNI declarations, MainActivity and decoder ownership in Java until staged conversion. No Compose, signing, minSdk or project schema changes. Internal CI only. Device acceptance deferred.
