@@ -20,6 +20,7 @@ public final class VulkanPreview implements SurfaceHolder.Callback {
  private static native String nativeUploadFrame(long id);
  private static native String nativeUploadComposite(int w,int h,String description,byte[][] planes);
  private volatile String backend="Java MediaCodec";
+ private long lastStatusNs=0;
  void setBackend(String value){backend=value;}
  private volatile long metricFrames=0,metricFirstNs=0,metricLastNs=0,metricUploadNs=0,metricUploads=0;
  private volatile String decoderDetail="Select a video and press Play to test native decoding.";
@@ -68,7 +69,7 @@ public final class VulkanPreview implements SurfaceHolder.Callback {
    String result=nativeOpen(s,width,height);
    if(token!=generation){nativeClose();return;}
    if(result==null||!result.startsWith("OK:")){message(token,"Preview unavailable: "+result);nativeClose();return;}
-   ready=true;message(token,result+" · target 30 FPS");tick(token,System.nanoTime(),0);
+   ready=true;lastStatusNs=0;message(token,result+" · target 30 FPS");tick(token,System.nanoTime(),0);
   });
  }
  private void tick(int token,long started,long previous){
@@ -87,7 +88,7 @@ public final class VulkanPreview implements SurfaceHolder.Callback {
   long frames=nativeFrame(width,height);
   if(frames<0){renderFailed=true;message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
   long elapsed=System.nanoTime()-started;
-  if(uploaded!=null&&uploaded==selected&&frames>previous){presentedPts=pts(uploaded);presented=uploaded;if(playing){long now=System.nanoTime();if(metricFrames==0)metricFirstNs=now;metricLastNs=now;metricFrames++;}if(uploaded instanceof CompositeFrame){CompositeFrame f=(CompositeFrame)uploaded;message(token,"Vulkan composition · "+f.layerCount+" layers · PTS "+f.pts+" µs · silent preview");}else{VideoFrame f=(VideoFrame)uploaded;message(token,"Vulkan video frame · "+f.w+" × "+f.h+" · PTS "+f.pts+" µs · "+(playing?"playing":"paused")+" · "+backend);}}else if(frames==1||frames/30>previous/30){
+  if(uploaded!=null&&uploaded==selected&&frames>previous){presentedPts=pts(uploaded);presented=uploaded;if(playing){long now=System.nanoTime();if(metricFrames==0)metricFirstNs=now;metricLastNs=now;metricFrames++;}if(System.nanoTime()-lastStatusNs>=250_000_000L||!playing){lastStatusNs=System.nanoTime();if(uploaded instanceof CompositeFrame){CompositeFrame f=(CompositeFrame)uploaded;message(token,"Vulkan composition · "+f.layerCount+" layers · PTS "+f.pts+" µs · silent preview");}else{VideoFrame f=(VideoFrame)uploaded;message(token,"Vulkan video frame · "+f.w+" × "+f.h+" · PTS "+f.pts+" µs · "+(playing?"playing":"paused")+" · "+backend);}}}else if(frames==1||frames/30>previous/30){
    double fps=frames*1e9/Math.max(1,elapsed);
    message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
   }

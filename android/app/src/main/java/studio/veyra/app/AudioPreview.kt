@@ -33,6 +33,12 @@ class AudioPreview(context: Context) {
     private var lastSeek = 0L
     private var lastVideo = -1L
     private var lastAdvance = 0L
+    private var aligned = false
+    private var driftSince = -1L
+    private var corrections = 0
+    private var rate = 1f
+    private var stalled = false
+    private var lastRateChange = 0L
     private var volume = 1f
     private var muted = false
     var status: String = "Audio idle"
@@ -45,12 +51,12 @@ class AudioPreview(context: Context) {
 
     private fun releasePlayer() {
         val old = player; player = null
-        ready = false; seeking = false; ended = false
+        ready = false; seeking = false; ended = false; aligned = false; driftSince = -1L; stalled = false; rate = 1f; lastRateChange = 0
         try { old?.release() } catch (_: Exception) {}
     }
 
     fun stop() {
-        releasePlayer(); key = null; lastVideo = -1; lastAdvance = 0
+        releasePlayer(); key = null; lastVideo = -1; lastAdvance = 0; corrections = 0
         try { manager.abandonAudioFocusRequest(request) } catch (_: Exception) {}
         focus = false; blocked = false; status = "Audio idle"
     }
@@ -68,7 +74,7 @@ class AudioPreview(context: Context) {
             p.setVolume(if (muted) 0f else volume, if (muted) 0f else volume)
             p.setOnPreparedListener {
                 if (player !== p) return@setOnPreparedListener
-                if (p.trackInfo.none { it.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO }) {
+                if (try { p.trackInfo.none { it.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO } } catch (_: Exception) { false }) {
                     releasePlayer(); status = "Source has no audio"; return@setOnPreparedListener
                 }
                 ready = true; status = "Audio ready"
@@ -83,6 +89,17 @@ class AudioPreview(context: Context) {
         } catch (e: Exception) { releasePlayer(); status = "Audio unavailable: " + e.javaClass.simpleName }
     }
 
+    // Small drift is corrected without stopping the audio stream. Some codecs reject
+    // PlaybackParams; in that case retain normal speed and use rare hard correction.
+    private fun adjustRate(p: MediaPlayer, wanted: Float, now: Long) {
+        if (abs(rate-wanted)<0.005f || now-lastRateChange<500) return
+        lastRateChange=now
+        try {
+            p.playbackParams = p.playbackParams.setSpeed(wanted).setPitch(1f)
+            rate=wanted
+        } catch (_: Exception) {}
+    }
+
     /** Call on the main looper with the currently presented source timestamp. */
     fun sync(uri: String, segment: String, ptsUs: Long, endUs: Long) {
         if (ptsUs < 0 || endUs <= ptsUs || blocked) { pause(); return }
@@ -92,21 +109,32 @@ class AudioPreview(context: Context) {
         if (!ready || seeking || ended) return
         val p = player ?: return
         try {
-            if (now - lastAdvance > 350) { pause(); return }
+            // A brief missed video frame must not repeatedly interrupt audio.
+            if (now - lastAdvance > 1200) {
+                if (!stalled) { pause(); stalled = true; driftSince = -1; status = "Audio waiting for video" }
+                return
+            }
             val desired = ptsUs / 1000
             val actual = p.currentPosition.toLong()
-            if (actual * 1000 >= endUs || endUs - ptsUs <= 30_000) { pause(); return }
-            if (abs(actual - desired) > 250 && now - lastSeek >= 750) {
-                pause(); seeking = true; lastSeek = now
+            val drift = actual - desired
+            if (endUs - ptsUs <= 30_000 || actual * 1000 >= endUs) { pause(); return }
+            val needsInitialSeek = (!aligned || stalled) && abs(drift) > 120
+            if (abs(drift) > 650) { if (driftSince < 0) driftSince = now } else driftSince = -1
+            val sustained = driftSince >= 0 && now - driftSince >= 1500 && now - lastSeek >= 5000
+            if (needsInitialSeek || sustained) {
+                pause(); seeking = true; lastSeek = now; aligned = true; stalled = false; driftSince = -1; corrections++
                 p.seekTo(desired, MediaPlayer.SEEK_CLOSEST)
                 return
             }
+            aligned = true; stalled = false
             if (!focus) {
                 focus = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 if (!focus) { blocked = true; status = "Audio focus unavailable"; return }
             }
             if (!p.isPlaying) p.start()
-            status = "Source audio · video-clock correction"
+            val wanted = when { drift > 100 -> 0.97f; drift < -100 -> 1.03f; abs(drift) < 60 -> 1f; else -> rate }
+            adjustRate(p, wanted, now)
+            status = "Source audio · drift ${drift}ms · seeks $corrections · speed ${rate}x"
         } catch (e: Exception) { releasePlayer(); status = "Audio unavailable: " + e.javaClass.simpleName }
     }
 }
