@@ -20,6 +20,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
  private volatile VideoFrame selected;
  private VideoFrame uploaded;
  private boolean ready;
+ boolean hasFrame(){return selected!=null;}
  void showFrame(VideoFrame frame){selected=frame;}
  void clearFrame(){selected=null;}
  private static final ScheduledExecutorService WORKER=Executors.newSingleThreadScheduledExecutor();

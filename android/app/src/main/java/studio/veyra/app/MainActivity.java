@@ -63,7 +63,33 @@ public final class MainActivity extends Activity {
   getSharedPreferences("session",MODE_PRIVATE).edit().putLong("selectedProject",selectedProject).putString("workspace",workspace).putLong("mediaPickerProject",mediaPickerProject).apply();
  }
  private VulkanPreview livePreview;
+ private boolean activityResumed=false;
+ private long previewRequest=0;
+ private String previewKey(long id){return "video."+id;}
+ private SharedPreferences previewPrefs(){return getSharedPreferences("preview_selection",MODE_PRIVATE);}
+ private String savedPreview(long id){return previewPrefs().getString(previewKey(id),null);}
+ private void forgetPreview(long id){previewPrefs().edit().remove(previewKey(id)).apply();}
+ private void clearPreview(){
+  previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);
+  if(selectedProject!=0)forgetPreview(selectedProject);
+  if(livePreview!=null)livePreview.clearFrame();
+ }
+ private void restorePreview(){
+  if(!activityResumed||livePreview==null||selectedProject==0||!workspace.equals("Edit")||livePreview.hasFrame())return;
+  final long id=selectedProject;String uri=savedPreview(id);if(uri==null)return;
+  JSONObject data=callProjects("open",id,"",0,0,0);if(data==null)return;
+  boolean found=false;org.json.JSONArray entries=data.optJSONArray("entries");
+  if(entries!=null)for(int i=0;i<entries.length();i++){
+   JSONObject e=entries.optJSONObject(i);if(e==null||e.optLong("id")!=id)continue;
+   org.json.JSONArray media=e.optJSONArray("media");if(media!=null)for(int k=0;k<media.length();k++){
+    JSONObject m=media.optJSONObject(k);if(m!=null&&uri.equals(m.optString("uri"))&&m.optString("mime").startsWith("video/")){found=true;break;}
+   }break;
+  }
+  if(!found){forgetPreview(id);return;}
+  requestPreview(uri,true);
+ }
  private void render(){
+  previewRequest++;
   if(decodeCancel!=null)decodeCancel.set(true);
   persistSession();
   if(livePreview!=null){livePreview.dispose();livePreview=null;}
@@ -79,7 +105,7 @@ public final class MainActivity extends Activity {
   for(String n:names){TextView t=action(n,n.equals(workspace),()->{workspace=n;render();});LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(wide?-1:-2,-2);lp.setMargins(dp(3),dp(3),dp(3),dp(3));nav.addView(t,lp);}
   ScrollView scroll=new ScrollView(this);body=column();body.setPadding(dp(12),dp(4),dp(12),dp(8));scroll.addView(body);content.addView(scroll,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
   body.addView(label(workspace,28,colors[2]));
-  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Show GPU test pattern",false,()->{if(livePreview!=null)livePreview.clearFrame();}));if(selectedProject!=0)mediaLibrary();}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
+  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0)mediaLibrary();restorePreview();}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
  private void settings(){body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("Trim idle GPU textures",false,()->GPU_EXEC.execute(()->{nativeGpuTrim();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Idle textures released",Toast.LENGTH_SHORT).show();});})));body.addView(action("Release GPU resources",false,()->{GPU_EXEC.execute(()->{nativeGpuRelease();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"GPU context released",Toast.LENGTH_SHORT).show();});});}));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
@@ -90,7 +116,7 @@ public final class MainActivity extends Activity {
   if(result.has("error")){Toast.makeText(this,result.getString("error"),Toast.LENGTH_LONG).show();return null;}return result;
   }catch(Exception e){Toast.makeText(this,"Project operation failed",Toast.LENGTH_LONG).show();return null;}
  }
- private void mutate(String action,long id,String name){if(callProjects(action,id,name,0,0,0)!=null){if(action.equals("delete")&&selectedProject==id){selectedProject=0;workspace="Projects";}render();}}
+ private void mutate(String action,long id,String name){if(callProjects(action,id,name,0,0,0)!=null){if(action.equals("delete"))forgetPreview(id);if(action.equals("delete")&&selectedProject==id){selectedProject=0;workspace="Projects";}render();}}
  private void nameDialog(String title,String initial,java.util.function.Consumer<String> accept){EditText input=new EditText(this);input.setSingleLine(true);input.setText(initial);new android.app.AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->accept.accept(input.getText().toString())).show();}
  private void createProject(){compositionDialog(0,null);}
  private EditText numberField(LinearLayout form,String title,int value){
@@ -256,9 +282,9 @@ public final class MainActivity extends Activity {
 
  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)GPU_EXEC.execute(()->nativeGpuRelease());else GPU_EXEC.execute(()->nativeGpuTrim());}
 
- @Override protected void onPause(){if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
- @Override protected void onResume(){super.onResume();if(livePreview!=null)livePreview.resume();}
- @Override protected void onDestroy(){if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
+ @Override protected void onPause(){activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
+ @Override protected void onResume(){super.onResume();activityResumed=true;if(livePreview!=null)livePreview.resume();restorePreview();}
+ @Override protected void onDestroy(){activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
 
  private JSONObject mediaCall(long id,String mode,String raw)throws Exception{
   JSONObject result=new JSONObject(nativeMedia(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),id,mode,raw));
@@ -321,7 +347,7 @@ public final class MainActivity extends Activity {
    card.addView(label(details,13,colors[3]));TextView status=label("Checking source…",13,colors[3]);card.addView(status);
    MEDIA_EXEC.execute(()->{boolean ok=MediaProbe.accessible(getApplicationContext(),uri);runOnUiThread(()->{if(!isDestroyed()&&status.isAttachedToWindow())status.setText(ok?"Source available":"Missing or inaccessible source — import again");});});
    if(m.optString("mime").startsWith("video/")){card.addView(action("Preview video frame",true,()->previewVideo(uri)));card.addView(action("Test video decoder",true,()->testDecoder(uri,name)));}
-   card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
+   card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);if(uri.equals(savedPreview(id)))forgetPreview(id);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
   }
  }
 
@@ -344,17 +370,37 @@ public final class MainActivity extends Activity {
   });
  }
 
- private void previewVideo(String uri){
-  final VulkanPreview target=livePreview;if(target==null)return;
-  if(!DECODE_BUSY.compareAndSet(false,true)){Toast.makeText(this,"Decoder busy",Toast.LENGTH_SHORT).show();return;}
+ private void previewVideo(String uri){requestPreview(uri,false);}
+ private void requestPreview(String uri,boolean restoring){
+  final VulkanPreview target=livePreview;final long id=selectedProject;
+  if(target==null||id==0||!activityResumed)return;
+  final long token=++previewRequest;
+  if(!restoring){
+   // Store the requested selection immediately, so a pause during decoding can restore it.
+   previewPrefs().edit().putString(previewKey(id),uri).apply();
+  }
+  if(decodeCancel!=null)decodeCancel.set(true);
   final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
-  Toast.makeText(this,"Decoding first video frame…",Toast.LENGTH_SHORT).show();
+  if(!restoring)Toast.makeText(this,"Decoding first video frame…",Toast.LENGTH_SHORT).show();
+  // Same single-thread executor as diagnostics. Stale requests exit before opening a codec.
   DECODE_EXEC.execute(()->{
+   if(cancel.get())return;
+   if(!DECODE_BUSY.compareAndSet(false,true)){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed())Toast.makeText(this,"Decoder busy — select video again",Toast.LENGTH_SHORT).show();});return;}
    try{
+    if(cancel.get())return;
+    if(!MediaProbe.accessible(getApplicationContext(),uri))throw new java.io.IOException("Source missing or inaccessible");
     final VideoFrame[] frame=new VideoFrame[1];
     JSONObject result=VideoDecode.run(getApplicationContext(),android.net.Uri.parse(uri),cancel,f->frame[0]=f);
-    runOnUiThread(()->{if(!isDestroyed()&&!cancel.get()&&livePreview==target&&frame[0]!=null){target.showFrame(frame[0]);Toast.makeText(this,result.optString("classification")+" · "+result.optString("decoder"),Toast.LENGTH_LONG).show();}});
-   }catch(Exception e){runOnUiThread(()->{if(!isDestroyed()&&!cancel.get())Toast.makeText(this,"Preview failed: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+    runOnUiThread(()->{
+     if(isDestroyed()||!activityResumed||cancel.get()||token!=previewRequest||livePreview!=target||selectedProject!=id||frame[0]==null)return;
+     target.showFrame(frame[0]);
+     if(!restoring)Toast.makeText(this,result.optString("classification")+" · "+result.optString("decoder"),Toast.LENGTH_LONG).show();
+    });
+   }catch(Exception e){runOnUiThread(()->{
+    if(isDestroyed()||!activityResumed||cancel.get()||token!=previewRequest||livePreview!=target||selectedProject!=id)return;
+    target.clearFrame();
+    Toast.makeText(this,"Preview unavailable: "+e.getMessage()+" — select media to retry",Toast.LENGTH_LONG).show();
+   });}
    finally{DECODE_BUSY.set(false);}
   });
  }
