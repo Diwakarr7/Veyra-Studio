@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
   workspace=state!=null?state.getString("workspace","Projects"):session.getString("workspace","Projects");
   selectedProject=state!=null?state.getLong("selectedProject"):session.getLong("selectedProject",0);
   mediaPickerProject=state!=null?state.getLong("mediaPickerProject"):session.getLong("mediaPickerProject",0);
-  if(!java.util.Arrays.asList(nativeWorkspaces().split("\\\\|")).contains(workspace))workspace="Projects";
+  if(!java.util.Arrays.asList(nativeWorkspaces().split("\\|")).contains(workspace))workspace="Projects";
   if(selectedProject!=0){
    try{
     JSONObject req=new JSONObject();req.put("action","open");req.put("id",selectedProject);
