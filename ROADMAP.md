@@ -89,3 +89,6 @@ Edit workspace provides track/clip controls, append, trim, split, move, compact 
 
 ### 7A.4.1 Kotlin migration foundation
 Pin Kotlin 2.1.21 with AGP 8.7.2 and existing Gradle 8.9/JDK 17 (one patch change to align documented compatibility). Migrate EngineDiagnostics, VideoFrame and MediaProbe to Kotlin preserving Java static entry points and public frame fields; keep native JNI declarations, MainActivity and decoder ownership in Java until staged conversion. No Compose, signing, minSdk or project schema changes. Internal CI only. Device acceptance deferred.
+
+### 7A.4.2 Kotlin playback and lifecycle components
+Build 33 compiled successfully. Migrate PlaybackSession, NativeVideo and UpdateReceiver to Kotlin with Java-callable methods and matching instance JNI receivers. Condition lock preserves pause, cancellation, range mapping and producer backpressure. MainActivity and compatibility VideoDecode/VulkanPreview remain Java for now; Kotlin migration is not complete. Keep signed update identity and explicit publication policy. Device checks deferred.

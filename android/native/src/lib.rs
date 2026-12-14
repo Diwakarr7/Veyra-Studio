@@ -98,11 +98,11 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClear(_env:JNIE
 // Clock is scoped to the single serialized Android decode worker, not the UI thread.
 thread_local! { static PLAYBACK_CLOCK: std::cell::RefCell<veyra_core::playback::PlaybackClock> = Default::default(); }
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeResetClock(_env:JNIEnv,_class:JClass){
+pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeResetClock(_env:JNIEnv,_class:jni::objects::JObject){
  PLAYBACK_CLOCK.with(|c|c.borrow_mut().reset());
 }
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeDelayNs(_env:JNIEnv,_class:JClass,pts:i64,now:i64)->i64{
+pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeDelayNs(_env:JNIEnv,_class:jni::objects::JObject,pts:i64,now:i64)->i64{
  PLAYBACK_CLOCK.with(|c|c.borrow_mut().delay_ns(pts,now))
 }
 

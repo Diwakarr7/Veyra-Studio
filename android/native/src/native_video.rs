@@ -113,17 +113,17 @@ impl Decoder{
  }
 }
 fn array(env:&JNIEnv,values:&[i64])->jlongArray{match env.new_long_array(values.len() as i32){Ok(a)=>if env.set_long_array_region(&a,0,values).is_ok(){a.into_raw()}else{null_mut()},Err(_)=>null_mut()}}
-#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeOpen(mut env:JNIEnv,_:JClass,fd:i32,offset:i64,length:i64,seek:i64,name:jni::objects::JString)->i32{
+#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeOpen(mut env:JNIEnv,_:jni::objects::JObject,fd:i32,offset:i64,length:i64,seek:i64,name:jni::objects::JString)->i32{
  std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
   let name=match env.get_string(&name).ok().and_then(|s|CString::new(String::from(s)).ok()){Some(s)=>s,None=>return -1};
   DECODER.with(|d|{*d.borrow_mut()=None;match unsafe{Decoder::open(fd,offset,length,seek,&name)}{Ok(v)=>{*d.borrow_mut()=Some(v);0},Err(e)=>{let _=env.throw_new("java/io/IOException",e);-1}}})
  })).unwrap_or(-1)
 }
-#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeNext(mut env:JNIEnv,_:JClass)->jlongArray{
+#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeNext(mut env:JNIEnv,_:jni::objects::JObject)->jlongArray{
  let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||DECODER.with(|d|{let mut d=d.borrow_mut();unsafe{d.as_mut().ok_or("decoder closed")?.next()}})));
  match result{Ok(Ok(Some(f)))=>{let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let meta=[id,f.w as i64,f.h as i64,f.rotation as i64,f.standard as i64,f.range as i64,f.pts];let mut q=FRAMES.lock().unwrap_or_else(|e|e.into_inner());while q.len()>=4{q.pop_front();}q.push_back((id,Arc::new(f)));array(&env,&meta)},Ok(Ok(None))=>array(&env,&[0]),Ok(Err(e)) if e=="retry"=>array(&env,&[-1]),Ok(Err(e))=>{let _=env.throw_new("java/io/IOException",e);null_mut()},Err(_)=>{let _=env.throw_new("java/io/IOException","native decoder panic");null_mut()}}
 }
-#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeClose(_env:JNIEnv,_:JClass){DECODER.with(|d|*d.borrow_mut()=None);}
+#[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeClose(_env:JNIEnv,_:jni::objects::JObject){DECODER.with(|d|*d.borrow_mut()=None);}
 #[no_mangle]pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadFrame(env:JNIEnv,_:JClass,id:i64)->jni::sys::jstring{
  let result=std::panic::catch_unwind(||{let frame=FRAMES.lock().unwrap_or_else(|e|e.into_inner()).iter().find(|(i,_)|*i==id).map(|(_,f)|Arc::clone(f)).ok_or("native frame expired".to_owned())?;super::surface::upload_ref(frame.w,frame.h,frame.rotation,frame.standard,frame.range,[&frame.planes[0],&frame.planes[1],&frame.planes[2]])});
  let msg=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"native frame upload panic".into()};env.new_string(msg).map(|s|s.into_raw()).unwrap_or(null_mut())

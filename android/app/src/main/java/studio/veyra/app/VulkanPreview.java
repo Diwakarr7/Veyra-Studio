@@ -11,7 +11,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /** One serialized native preview worker; no CPU pixel readback. */
-final class VulkanPreview implements SurfaceHolder.Callback {
+public final class VulkanPreview implements SurfaceHolder.Callback {
  private static native String nativeOpen(Surface surface,int width,int height);
  private static native long nativeFrame(int width,int height);
  private static native void nativeClose();
