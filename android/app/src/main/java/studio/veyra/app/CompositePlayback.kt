@@ -132,6 +132,12 @@ object CompositePlayback {
             .multiply(BigInteger.valueOf(den)).divide(BigInteger.valueOf(num)).longValueExact()
     @JvmStatic @Throws(Exception::class)
     fun stream(context: Context, plan: JSONObject, seekUs: Long, play: Boolean, session: PlaybackSession, target: VulkanPreview) {
+        frames(context,plan,seekUs,session.cancel,{session.awaitRunning()}) { frame ->
+            session.offerComposite(frame,target,play);play
+        }
+        session.drain(target)
+    }
+    internal fun frames(context:Context,plan:JSONObject,seekUs:Long,cancel:AtomicBoolean,before:()->Unit,sink:(CompositeFrame)->Boolean) {
         val num = plan.getLong("fps_num"); val den = plan.getLong("fps_den")
         val duration = plan.getLong("duration_frames")
         val width = plan.getInt("width"); val height = plan.getInt("height")
@@ -146,28 +152,26 @@ object CompositePlayback {
         val decoders = LinkedHashMap<Long,LayerDecoder>()
         try {
             while (frame < duration) {
-                session.awaitRunning()
+                if(cancel.get())throw CancellationException();before()
                 val active = clips.filter { frame >= it.start && frame-it.start < it.duration }
                 require(active.size <= 2) { "Too many active layers" }
                 val activeIds = active.map { it.id }.toSet()
                 for (id in decoders.keys.toList()) if (id !in activeIds) decoders.remove(id)?.close()
                 val descriptors = JSONArray(); val planes = ArrayList<ByteArray>(active.size*3)
                 for (clip in active) {
-                    if (session.cancel.get()) throw CancellationException()
+                    if (cancel.get()) throw CancellationException()
                     val sourceIn = time(clip.input,num,den)
                     val sourceOut = time(Math.addExact(clip.input,clip.duration),num,den)
                     val source = time(Math.addExact(clip.input,frame-clip.start),num,den)
                     val decoder = decoders[clip.id] ?: LayerDecoder(context,clip.uri,source,sourceIn,sourceOut).also { decoders[clip.id]=it }
-                    val f = decoder.at(source,session.cancel)
+                    val f = decoder.at(source,cancel)
                     descriptors.put(JSONObject().put("width",f.w).put("height",f.h).put("rotation",f.rotation)
                         .put("standard",f.standard).put("range",f.range).put("style",clip.style))
                     planes.add(f.y ?: throw IOException("Missing Y plane"));planes.add(f.u ?: throw IOException("Missing U plane"));planes.add(f.v ?: throw IOException("Missing V plane"))
                 }
-                session.offerComposite(CompositeFrame(width,height,time(frame,num,den),descriptors.toString(),planes.toTypedArray(),active.size),target,play)
-                if (!play) break
+                if (!sink(CompositeFrame(width,height,time(frame,num,den),descriptors.toString(),planes.toTypedArray(),active.size))) break
                 frame++
             }
-            session.drain(target)
         } finally { for (decoder in decoders.values) decoder.close() }
     }
 }

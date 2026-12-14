@@ -71,3 +71,38 @@ pub fn composite_pixels(canvas:[u32;2],layers:&[super::compositor::PixelLayer],p
  let c=guard.as_ref().ok_or("GPU context unavailable")?;
  super::compositor::render_pixels(&c.device,&c.queue,canvas,layers,pixels)
 }
+
+struct ExportTarget{renderer:super::live_layers::Renderer,texture:wgpu::Texture,buffer:wgpu::Buffer,width:u32,height:u32,row:u32,generation:u64}
+thread_local!{static EXPORT_TARGET:std::cell::RefCell<Option<ExportTarget>>=const{std::cell::RefCell::new(None)};}
+pub fn export_close(){EXPORT_TARGET.with(|s|*s.borrow_mut()=None);}
+pub fn export_frame(canvas:[u32;2],output:[u32;2],inputs:&[super::live_layers::Input])->Result<Vec<u8>,String>{
+ let [w,h]=output;
+ if w<2||h<2||w>1920||h>1920||w%2!=0||h%2!=0||w*h>2_073_600{return Err("invalid export extent".into());}
+ let mut guard=CONTEXT.lock().map_err(|_|"GPU context lock poisoned")?;
+ if guard.is_none(){*guard=Some(pollster::block_on(init())?);}
+ let c=guard.as_ref().ok_or("GPU unavailable")?;
+ let device=&c.device;let queue=&c.queue;
+ device.push_error_scope(wgpu::ErrorFilter::Validation);
+ let result=EXPORT_TARGET.with(|slot|->Result<Vec<u8>,String>{
+  let mut slot=slot.borrow_mut();
+  if slot.as_ref().map_or(true,|s|s.width!=w||s.height!=h||s.generation!=c.generation){
+   let row=(w*4+255)&!255;
+   let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("Offline composition"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+   let buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Offline readback"),size:u64::from(row*h),usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+   *slot=Some(ExportTarget{renderer:super::live_layers::Renderer::new(device,wgpu::TextureFormat::Rgba8Unorm),texture,buffer,width:w,height:h,row,generation:c.generation});
+  }
+  let target=slot.as_mut().ok_or("export target unavailable")?;
+  target.renderer.update(device,queue,canvas,inputs)?;
+  let view=target.texture.create_view(&Default::default());
+  let mut encoder=device.create_command_encoder(&Default::default());
+  {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("Offline composite"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});target.renderer.draw(&mut pass,w,h);}
+  encoder.copy_texture_to_buffer(wgpu::ImageCopyTexture{texture:&target.texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},wgpu::ImageCopyBuffer{buffer:&target.buffer,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(target.row),rows_per_image:Some(h)}},wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
+  queue.submit(Some(encoder.finish()));
+  let slice=target.buffer.slice(..);let(tx,rx)=std::sync::mpsc::channel();slice.map_async(wgpu::MapMode::Read,move|r|{let _=tx.send(r);});device.poll(wgpu::Maintain::Wait);
+  rx.recv().map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+  let bytes=slice.get_mapped_range();
+  let result=veyra_core::export_pixels::rgba_to_i420(&bytes,w as usize,h as usize,target.row as usize).map_err(str::to_owned);
+  drop(bytes);target.buffer.unmap();result
+ });
+ if let Some(e)=pollster::block_on(device.pop_error_scope()){export_close();return Err(e.to_string());}result
+}

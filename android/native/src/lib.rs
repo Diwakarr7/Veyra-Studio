@@ -201,3 +201,31 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositeExportP
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_CompositeExport_nativeRender(mut env:JNIEnv,_this:jni::objects::JObject,cw:i32,ch:i32,w:i32,h:i32,description:JString,planes:jni::objects::JObjectArray)->jni::sys::jbyteArray{
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<Vec<u8>,String>{
+ if !(1..=7680).contains(&cw)||!(1..=7680).contains(&ch)||!(2..=1920).contains(&w)||!(2..=1920).contains(&h){return Err("invalid export dimensions".into());}
+  let raw=String::from(env.get_string(&description).map_err(|e|e.to_string())?);
+  if raw.len()>8192{return Err("layer metadata too large".into());}
+  let desc:Vec<live_layers::Descriptor>=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+  if desc.len()>veyra_core::timeline::LIVE_LAYER_LIMIT||env.get_array_length(&planes).map_err(|e|e.to_string())?!=3*desc.len()as i32{return Err("invalid layer count".into());}
+  let mut inputs=vec![];
+  for (i,d) in desc.into_iter().enumerate(){
+   let mut data=[Vec::new(),Vec::new(),Vec::new()];
+   for (k,dst) in data.iter_mut().enumerate(){
+    let obj=env.get_object_array_element(&planes,(i*3+k)as i32).map_err(|e|e.to_string())?;
+    let arr=jni::objects::JByteArray::from(obj);
+    if arr.is_null()||env.get_array_length(&arr).map_err(|e|e.to_string())?>2_073_600{return Err("invalid plane size".into());}
+    *dst=env.convert_byte_array(&arr).map_err(|e|e.to_string())?;
+    env.delete_local_ref(arr).map_err(|e|e.to_string())?;
+   }
+   let input=live_layers::Input{desc:d,planes:data};input.validate()?;inputs.push(input);
+  }
+
+ gpu::export_frame([cw as u32,ch as u32],[w as u32,h as u32],&inputs)
+ }));
+ match result{Ok(Ok(bytes))=>env.byte_array_from_slice(&bytes).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut()),other=>{let msg=match other{Ok(Err(e))=>e,_=>"Export renderer panicked".into()};let _=env.throw_new("java/io/IOException",msg);std::ptr::null_mut()}}
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_CompositeExport_nativeClose(_env:JNIEnv,_this:jni::objects::JObject){gpu::export_close();}

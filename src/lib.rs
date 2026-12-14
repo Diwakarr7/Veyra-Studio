@@ -55,3 +55,5 @@ pub mod timeline;
 pub mod audio;
 
 pub mod compositor;
+
+pub mod export_pixels;
