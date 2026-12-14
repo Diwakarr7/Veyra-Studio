@@ -4,7 +4,7 @@ static CATALOG_LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
 #[path="../../../src/appearance.rs"] mod appearance;
 use appearance::{Appearance,Theme,Accent,WORKSPACES};
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCoreStatus(env: JNIEnv, _class: JClass) -> jstring {
+pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeCoreStatus(env: JNIEnv, _this:jni::objects::JObject) -> jstring {
  let project=Project::new("Android smoke test".into());
  env.new_string(if project.validate().is_ok(){"Rust core ready"}else{"Rust core validation failed"}).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
@@ -39,7 +39,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env
 
 mod gpu;
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"GPU initialization or rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
+pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuSmoke(env:JNIEnv,_this:jni::objects::JObject)->jstring{let result=std::panic::catch_unwind(gpu::smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"GPU initialization or rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:JNIEnv,_class:JClass,path:JString,mode:JString,input:JString)->jstring{
@@ -52,10 +52,10 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:J
 }
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuRelease(_env:JNIEnv,_class:JClass){gpu::release();}
+pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuRelease(_env:JNIEnv,_this:jni::objects::JObject){gpu::release();}
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuTrim(_env:JNIEnv,_class:JClass){gpu::trim();}
+pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuTrim(_env:JNIEnv,_this:jni::objects::JObject){gpu::trim();}
 
 mod surface;
 #[no_mangle]
@@ -131,7 +131,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env
 
 mod compositor;
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositorSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::compositor_smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"Compositor rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
+pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeCompositorSmoke(env:JNIEnv,_this:jni::objects::JObject)->jstring{let result=std::panic::catch_unwind(gpu::compositor_smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"Compositor rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeLayerPlan(mut env:JNIEnv,_class:JClass,path:JString,id:i64,frame:i64)->jstring{

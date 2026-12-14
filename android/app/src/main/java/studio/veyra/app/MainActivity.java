@@ -9,17 +9,10 @@ import android.widget.*;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
- private static native String nativeCoreStatus();
  private static native int[] nativePalette(String json);
  private static native String nativeSettings(String theme,String accent,int scale,boolean compact);
  private static native String nativeWorkspaces();
- private static native String nativeGpuSmoke();
- private static native String nativeCompositorSmoke();
- private static native void nativeGpuRelease();
- private static native void nativeGpuTrim();
  private static native String nativeBackup(String path,String mode,String input);
- private static final java.util.concurrent.ExecutorService GPU_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
- private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
  private static native String nativeTimeline(String path,long id,String request);
  private static native String nativeLayerPlan(String path,long id,long frame);
@@ -213,7 +206,7 @@ public final class MainActivity extends Activity {
   root=column();root.setBackgroundColor(colors[0]);root.setPadding(dp(16),dp(12),dp(16),dp(12));
   root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(16)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),dp(16)+insets.getSystemWindowInsetRight(),dp(12)+insets.getSystemWindowInsetBottom());return insets;});
   setContentView(root);root.requestApplyInsets();
-  root.addView(label("VEYRA  /  STUDIO",22,colors[4]));root.addView(label(nativeCoreStatus()+"  ·  Workspace preview",13,colors[3]));
+  root.addView(label("VEYRA  /  STUDIO",22,colors[4]));root.addView(label(diagnostics().coreStatus()+"  ·  Workspace preview",13,colors[3]));
   boolean wide=getResources().getConfiguration().screenWidthDp>=700;
   LinearLayout content=new LinearLayout(this);content.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout nav=column();String[] names=nativeWorkspaces().split("\\|");
@@ -224,7 +217,7 @@ public final class MainActivity extends Activity {
   if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Decoder diagnostics",false,()->{if(livePreview!=null)new android.app.AlertDialog.Builder(this).setTitle("Decoder diagnostics").setMessage(livePreview.performanceSummary()).setNeutralButton("Share report",(d,i)->shareDiagnostics(livePreview==null?"":livePreview.performanceSummary())).setPositiveButton("OK",null).show();}));playbackControls();body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0){timelinePanel();mediaLibrary();}restorePreview();}else{body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this workspace.",15,colors[3]));}}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
- private void settings(){body.addView(action("Run engine diagnostics",true,this::combinedDiagnostics));body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("GPU compositor pixel test",true,this::compositorDiagnostics));body.addView(action("Trim idle GPU textures",false,()->GPU_EXEC.execute(()->{nativeGpuTrim();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Idle textures released",Toast.LENGTH_SHORT).show();});})));body.addView(action("Release GPU resources",false,()->{GPU_EXEC.execute(()->{nativeGpuRelease();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"GPU context released",Toast.LENGTH_SHORT).show();});});}));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
+ private void settings(){body.addView(action("Run engine diagnostics",true,this::combinedDiagnostics));body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("GPU compositor pixel test",true,this::compositorDiagnostics));body.addView(action("Trim idle GPU textures",false,()->diagnostics().maintain(false,true)));body.addView(action("Release GPU resources",false,()->diagnostics().maintain(true,true)));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
 
  private JSONObject callProjects(String action,long id,String name,int w,int h,int fps){
   try{JSONObject req=new JSONObject();req.put("action",action);req.put("id",id);req.put("name",name);req.put("width",w);req.put("height",h);req.put("fps",fps);
@@ -272,33 +265,15 @@ public final class MainActivity extends Activity {
   search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){query=s.toString();populate.run();}public void afterTextChanged(android.text.Editable s){}});populate.run();
  }
 
- private void shareDiagnostics(String details){
-  String report=details;try{report=EngineDiagnostics.hardware(this).toString(2)+"\n\n"+details;}catch(Exception ignored){}
-  android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(android.content.Intent.EXTRA_TEXT,report);startActivity(android.content.Intent.createChooser(i,"Share diagnostics"));
- }
- private void combinedDiagnostics(){
-  if(!GPU_BUSY.compareAndSet(false,true)){Toast.makeText(this,"GPU test already running",Toast.LENGTH_SHORT).show();return;}
-  final android.app.ProgressDialog progress=new android.app.ProgressDialog(this);progress.setMessage("Running engine and hardware checks…");progress.setCancelable(false);progress.show();
-  GPU_EXEC.execute(()->{
-   String report;try{report="Core: "+nativeCoreStatus()+"\n\n"+EngineDiagnostics.hardware(getApplicationContext()).toString(2)+"\n\nVulkan: "+EngineDiagnostics.gpuSummary(nativeGpuSmoke()).toString(2);}catch(Exception|LinkageError e){report="Diagnostics failed: "+e.getMessage();}finally{GPU_BUSY.set(false);}
-   final String output=report;runOnUiThread(()->{if(isDestroyed()||isFinishing())return;progress.dismiss();new android.app.AlertDialog.Builder(this).setTitle("Engine diagnostics").setMessage(output).setNeutralButton("Share",(d,i)->{android.content.Intent share=new android.content.Intent(android.content.Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(android.content.Intent.EXTRA_TEXT,output);startActivity(android.content.Intent.createChooser(share,"Share diagnostics"));}).setPositiveButton("OK",null).show();});
-  });
- }
- private void compositorDiagnostics(){
-  if(!GPU_BUSY.compareAndSet(false,true)){Toast.makeText(this,"GPU test already running",Toast.LENGTH_SHORT).show();return;}
-  final android.app.ProgressDialog progress=new android.app.ProgressDialog(this);progress.setMessage("Checking layer transforms and blending…");progress.setCancelable(false);progress.show();
-  GPU_EXEC.execute(()->{String output;try{output=new JSONObject(nativeCompositorSmoke()).toString(2);}catch(Exception|LinkageError e){output="Compositor test failed: "+e.getMessage();}finally{GPU_BUSY.set(false);}final String report=output;runOnUiThread(()->{if(isDestroyed()||isFinishing())return;progress.dismiss();new android.app.AlertDialog.Builder(this).setTitle("GPU compositor diagnostic").setMessage(report).setPositiveButton("OK",null).show();});});
- }
+ private DiagnosticsController diagnostics;
+ private DiagnosticsController diagnostics(){if(diagnostics==null)diagnostics=new DiagnosticsController(this);return diagnostics;}
+ private void shareDiagnostics(String details){diagnostics().shareDiagnostics(details);}
+ private void combinedDiagnostics(){diagnostics().combined();}
+ private void compositorDiagnostics(){diagnostics().compositor();}
  private void gpuDiagnostics(){
-  if(!GPU_BUSY.compareAndSet(false,true)){Toast.makeText(this,"GPU test already running",Toast.LENGTH_SHORT).show();return;}
+  if(diagnostics().isBusy()){Toast.makeText(this,"GPU test already running",Toast.LENGTH_SHORT).show();return;}
   LinearLayout target=body;TextView status=label("Running Vulkan render and pixel verification…",15,colors[2]);target.addView(status);
-  GPU_EXEC.execute(()->{String result;try{result=nativeGpuSmoke();}catch(Exception|LinkageError e){result="{\"error\":\"Native GPU test failed\"}";}finally{GPU_BUSY.set(false);}final String output=result;
-   runOnUiThread(()->{if(isFinishing()||isDestroyed()||body!=target)return;try{JSONObject r=new JSONObject(output);if(r.has("error")){status.setText("GPU test failed: "+r.getString("error"));return;}if(!r.optBoolean("verified")){status.setText("GPU output was not verified");return;}
-    status.setText("Vulkan pixel test passed\nGPU: "+r.optString("adapter")+"\nDriver: "+r.optString("driver")+"\nDevice type: "+r.optString("device_type")+"\nMax texture dimension: "+r.optInt("max_texture_dimension")+"\nContext generation: "+r.optLong("context_generation")+"\nFrames rendered: "+r.optLong("frames_rendered")+"\nRender + readback: "+String.format(java.util.Locale.ROOT,"%.2f ms",r.optDouble("render_readback_ms"))+"\nPool hits / misses: "+r.optLong("pool_hits")+" / "+r.optLong("pool_misses")+"\nPool evictions: "+r.optLong("pool_evictions")+"\nEstimated texture bytes: "+r.optLong("pool_bytes")+" / "+r.optLong("pool_budget")+"\nPeak texture bytes: "+r.optLong("pool_peak")+"\nCached textures: "+r.optInt("pool_count"));
-    int w=r.getInt("width"),h=r.getInt("height");if(w!=256||h!=128)throw new IllegalStateException("Unexpected preview size");org.json.JSONArray a=r.getJSONArray("pixels");if(a.length()!=w*h)throw new IllegalStateException("Invalid preview");int[] pixels=new int[w*h];for(int i=0;i<pixels.length;i++)pixels[i]=(int)a.getLong(i);
-    android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(pixels,w,h,android.graphics.Bitmap.Config.ARGB_8888);ImageView image=new ImageView(this);image.setImageBitmap(b);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);target.addView(image,new LinearLayout.LayoutParams(-1,dp(180)));
-   }catch(Exception e){status.setText("GPU result could not be displayed: "+e.getMessage());}});
-  });
+  diagnostics().gpu(target,status,dp(180),()->body==target);
  }
 
  private AppUpdates appUpdates;
@@ -344,7 +319,7 @@ public final class MainActivity extends Activity {
   }catch(Exception e){new android.app.AlertDialog.Builder(this).setTitle("Backup operation failed").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
  }
 
- @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)GPU_EXEC.execute(()->nativeGpuRelease());else GPU_EXEC.execute(()->nativeGpuTrim());}
+ @Override public void onTrimMemory(int level){super.onTrimMemory(level);diagnostics().maintain(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,false);}
 
  @Override protected void onPause(){stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();activityResumed=true;if(livePreview!=null)livePreview.resume();restorePreview();}

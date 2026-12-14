@@ -138,3 +138,6 @@ Replace VulkanPreview.java with Kotlin class while preserving public Java-callab
 
 ### 7A.4.5A MainActivity decomposition: updater
 Build 47 passed; Build 48 pending at start. Extract release lookup, bounded download, exact package/version/signature verification, PackageInstaller session and installed notice to Kotlin AppUpdates. Preserve existing UI entry points, release URL, signer checks, download limits and project-safe update flow. MainActivity still Java; continue decomposing independent features before final translation. Internal CI, no new APK publication.
+
+### 7A.4.5B MainActivity decomposition: diagnostics
+Build 48 passed Android/Rust CI. Move engine report sharing, hardware/Vulkan checks, compositor pixel validation, GPU diagnostic bitmap display, and GPU trim/release to Kotlin DiagnosticsController. Five native methods move to instance JNI receivers, keeping Rust implementation intact. One serialized GPU executor and busy guard remain shared across activity instances. MainActivity delegates actions and memory-trim events. Internal CI only. 
