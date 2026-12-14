@@ -16,7 +16,8 @@ Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut ac
 - [x] Phase 5D direct Android Vulkan surface: device tested on build 16.
 - [x] Phase 6A media import, metadata and session restoration: user confirmed device tests on build 19.
 - [x] Phase 6B MediaCodec decode diagnostic: user confirmed AVC/HEVC 720p, AVC 4K, repeat and cancellation on build 20; extended stress testing deferred.
-- [ ] Phase 6C first decoded frame Vulkan preview: AVC/HEVC and 4K still rendering, visual SDR comparison, switching and decoder regression verified on build 21; automatic selection restoration fix committed, device retest pending.
+- [x] Phase 6C: AVC/HEVC and 4K still rendering, visual SDR comparison, switching and decoder regression verified; per-project preview restoration user-confirmed.
+- [ ] Phase 7A: silent timestamp-paced playback, pause, seek, bounded pending frame and same-size GPU texture reuse implemented; CI/device verification pending.
 
 ## Milestone 1: usable editing vertical slice
 Keep existing phase identifiers where possible; this is the new execution order.

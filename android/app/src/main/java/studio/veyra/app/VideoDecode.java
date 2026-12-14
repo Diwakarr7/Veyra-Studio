@@ -26,7 +26,9 @@ final class VideoDecode {
   return rank(info)==2?"Likely software (name heuristic)":"Unknown (Android API <29)";
  }
  static JSONObject run(Context context,Uri uri,AtomicBoolean cancel)throws Exception{return run(context,uri,cancel,null);}
- static JSONObject run(Context context,Uri uri,AtomicBoolean cancel,java.util.function.Consumer<VideoFrame> sink)throws Exception{
+ static JSONObject run(Context context,Uri uri,AtomicBoolean cancel,java.util.function.Consumer<VideoFrame> sink)throws Exception{return run(context,uri,cancel,sink,0,false);}
+ static JSONObject stream(Context context,Uri uri,AtomicBoolean cancel,java.util.function.Consumer<VideoFrame> sink,long seekUs,boolean playing)throws Exception{return run(context,uri,cancel,sink,seekUs,playing);}
+ private static JSONObject run(Context context,Uri uri,AtomicBoolean cancel,java.util.function.Consumer<VideoFrame> sink,long seekUs,boolean playing)throws Exception{
   MediaExtractor probe=new MediaExtractor();
   ArrayList<MediaCodecInfo> candidates=new ArrayList<>();
   String mime;int track=-1;
@@ -56,23 +58,23 @@ final class VideoDecode {
    if(cancel.get())throw new java.util.concurrent.CancellationException();
    if(System.nanoTime()>=deadline)break;
    try{
-    JSONObject result=decode(context,uri,track,info,cancel,deadline,sink);
+    JSONObject result=decode(context,uri,track,info,cancel,deadline,sink,seekUs,playing);
     result.put("fallback_attempts",failures.size());result.put("prior_failures",new org.json.JSONArray(failures));return result;
    }catch(java.util.concurrent.CancellationException e){throw e;}
    catch(Exception e){failures.add(info.getName()+": "+e.getClass().getSimpleName()+" "+e.getMessage());}
   }
   throw new java.io.IOException("No decoder produced readable frames: "+android.text.TextUtils.join("; ",failures));
  }
- private static JSONObject decode(Context context,Uri uri,int track,MediaCodecInfo info,AtomicBoolean cancel,long deadline,java.util.function.Consumer<VideoFrame> sink)throws Exception{
+ private static JSONObject decode(Context context,Uri uri,int track,MediaCodecInfo info,AtomicBoolean cancel,long deadline,java.util.function.Consumer<VideoFrame> sink,long seekUs,boolean playing)throws Exception{
   MediaExtractor extractor=new MediaExtractor();MediaCodec codec=null;boolean started=false;
   try{
-   extractor.setDataSource(context,uri,null);extractor.selectTrack(track);
+   extractor.setDataSource(context,uri,null);extractor.selectTrack(track);if(seekUs>0)extractor.seekTo(seekUs,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
    MediaFormat format=extractor.getTrackFormat(track);
    format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
    codec=MediaCodec.createByCodecName(info.getName());codec.configure(format,null,null,0);codec.start();started=true;
    long start=System.nanoTime(),first=Long.MIN_VALUE,last=Long.MIN_VALUE;int frames=0,width=0,height=0,checksum=0;boolean inputEos=false,outputEos=false;
    MediaCodec.BufferInfo bufferInfo=new MediaCodec.BufferInfo();
-   while(frames<(sink==null?MAX_FRAMES:1)&&!outputEos&&System.nanoTime()<deadline){
+   while((playing||frames<(sink==null?MAX_FRAMES:1))&&!outputEos&&System.nanoTime()<deadline){
     if(cancel.get())throw new java.util.concurrent.CancellationException();
     if(!inputEos){
      int index=codec.dequeueInputBuffer(5000);
@@ -105,7 +107,9 @@ final class VideoDecode {
          if(offset<bytes.position()||offset>=bytes.limit())throw new java.io.IOException("Invalid YUV plane stride");
          checksum=31*checksum+(bytes.get((int)offset)&255);
         }
+        if(sink!=null&&bufferInfo.presentationTimeUs<seekUs)continue;
         if(sink!=null)sink.accept(VideoFrame.copy(image,codec.getOutputFormat(),format,bufferInfo.presentationTimeUs));
+        if(playing)deadline=System.nanoTime()+TIMEOUT_NS;
         if(frames==0)first=bufferInfo.presentationTimeUs;
         last=bufferInfo.presentationTimeUs;frames++;
        }
@@ -114,7 +118,7 @@ final class VideoDecode {
     }
    }
    if(cancel.get())throw new java.util.concurrent.CancellationException();
-   if(frames==0||(!outputEos&&frames<(sink==null?MAX_FRAMES:1)))throw new java.io.IOException("Decode timed out before sample completed");
+   if(frames==0||(!outputEos&&(playing||frames<(sink==null?MAX_FRAMES:1))))throw new java.io.IOException("Decode timed out before sample completed");
    JSONObject result=new JSONObject();result.put("decoder",info.getName());result.put("classification",classification(info));
    result.put("mime",format.getString(MediaFormat.KEY_MIME));result.put("frames",frames);result.put("width",width);result.put("height",height);
    result.put("first_pts_us",first);result.put("last_pts_us",last);result.put("sample_checksum",Integer.toUnsignedLong(checksum));

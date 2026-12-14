@@ -63,6 +63,66 @@ public final class MainActivity extends Activity {
   getSharedPreferences("session",MODE_PRIVATE).edit().putLong("selectedProject",selectedProject).putString("workspace",workspace).putLong("mediaPickerProject",mediaPickerProject).apply();
  }
  private VulkanPreview livePreview;
+ private boolean videoPlaying=false;
+ private long playbackPositionUs=0;
+ private SeekBar playbackSeek;
+ private TextView playbackTime;
+ private long playbackDurationUs=0;
+ private final android.os.Handler playbackUi=new android.os.Handler(android.os.Looper.getMainLooper());
+ private String timeText(long us){long sec=Math.max(0,us)/1000000;return String.format(java.util.Locale.ROOT,"%02d:%02d",sec/60,sec%60);}
+ private void updatePlaybackUi(){
+  if(livePreview==null||playbackSeek==null)return;
+  long p=livePreview.position();if(p>=0)playbackPositionUs=p;
+  playbackTime.setText(timeText(playbackPositionUs)+" / "+timeText(playbackDurationUs)+(videoPlaying?" · Playing":" · Paused"));
+  if(playbackDurationUs>0)playbackSeek.setProgress((int)Math.min(1000,Math.max(0,playbackPositionUs*1000.0/playbackDurationUs)));
+ }
+ private void stopPlayback(){
+  if(videoPlaying&&decodeCancel!=null)decodeCancel.set(true);
+  videoPlaying=false;if(livePreview!=null)livePreview.setPlaying(false);
+  playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();
+ }
+ private final Runnable playbackTicker=new Runnable(){public void run(){updatePlaybackUi();if(videoPlaying)playbackUi.postDelayed(this,200);}};
+ private void playbackControls(){
+  playbackTime=label("00:00 / 00:00 · Paused",14,colors[3]);body.addView(playbackTime);
+  playbackSeek=new SeekBar(this);playbackSeek.setMax(1000);body.addView(playbackSeek);
+  playbackSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onProgressChanged(SeekBar bar,int progress,boolean user){}
+   public void onStartTrackingTouch(SeekBar bar){}
+   public void onStopTrackingTouch(SeekBar bar){String uri=savedPreview(selectedProject);if(uri==null||playbackDurationUs<=0)return;long seek=(long)(playbackDurationUs*(bar.getProgress()/1000.0));startPlayback(uri,Math.min(seek,Math.max(0,playbackDurationUs-100000)),videoPlaying);}
+  });
+  LinearLayout row=new LinearLayout(this);row.addView(action("Play",true,()->{String uri=savedPreview(selectedProject);if(uri==null){Toast.makeText(this,"Select a video first",Toast.LENGTH_SHORT).show();return;}if(!videoPlaying)startPlayback(uri,playbackPositionUs>=playbackDurationUs-100000?0:playbackPositionUs,true);}),new LinearLayout.LayoutParams(0,-2,1));
+  row.addView(action("Pause",false,this::stopPlayback),new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
+ }
+ private void startPlayback(String uri,long seekUs,boolean play){
+  VulkanPreview target=livePreview;long id=selectedProject;if(target==null||id==0||!activityResumed)return;
+  if(decodeCancel!=null)decodeCancel.set(true);
+  final long token=++previewRequest;final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
+  videoPlaying=play;target.setPlaying(play);playbackUi.removeCallbacks(playbackTicker);if(play)playbackUi.post(playbackTicker);
+  DECODE_EXEC.execute(()->{
+   if(cancel.get())return;
+   DECODE_BUSY.set(true);
+   try{
+    final long[] origin={Long.MIN_VALUE,0};
+    VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),cancel,frame->{
+     if(cancel.get())throw new java.util.concurrent.CancellationException();
+     if(origin[0]==Long.MIN_VALUE){origin[0]=frame.pts;origin[1]=System.nanoTime();}
+     if(play){long due=origin[1]+Math.max(0,frame.pts-origin[0])*1000L;while(!cancel.get()&&System.nanoTime()<due){try{Thread.sleep(2);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException();}}}
+     if(cancel.get())throw new java.util.concurrent.CancellationException();
+     // One pending frame, one displayed frame. Never queue an unbounded series of UI callbacks.
+     long deadline=System.nanoTime()+2_000_000_000L;
+     while(target.pending()&&!cancel.get()&&!target.failed()&&System.nanoTime()<deadline){try{Thread.sleep(2);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException();}}
+     if(cancel.get())throw new java.util.concurrent.CancellationException();
+     if(target.failed()||target.pending())throw new IllegalStateException("Preview surface unavailable");
+     target.showFrame(frame);
+    },seekUs,play);
+    long deadline=System.nanoTime()+2_000_000_000L;
+    while(target.pending()&&!cancel.get()&&!target.failed()&&System.nanoTime()<deadline)Thread.sleep(2);
+   }catch(java.util.concurrent.CancellationException ignored){}
+   catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+   finally{DECODE_BUSY.set(false);runOnUiThread(()->{if(token==previewRequest&&livePreview==target){videoPlaying=false;target.setPlaying(false);playbackUi.removeCallbacks(playbackTicker);updatePlaybackUi();}});}
+  });
+ }
+
  private boolean activityResumed=false;
  private long previewRequest=0;
  private String previewKey(long id){return "video."+id;}
@@ -70,6 +130,7 @@ public final class MainActivity extends Activity {
  private String savedPreview(long id){return previewPrefs().getString(previewKey(id),null);}
  private void forgetPreview(long id){previewPrefs().edit().remove(previewKey(id)).apply();}
  private void clearPreview(){
+  stopPlayback();playbackPositionUs=0;playbackDurationUs=0;
   previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);
   if(selectedProject!=0)forgetPreview(selectedProject);
   if(livePreview!=null)livePreview.clearFrame();
@@ -82,13 +143,14 @@ public final class MainActivity extends Activity {
   if(entries!=null)for(int i=0;i<entries.length();i++){
    JSONObject e=entries.optJSONObject(i);if(e==null||e.optLong("id")!=id)continue;
    org.json.JSONArray media=e.optJSONArray("media");if(media!=null)for(int k=0;k<media.length();k++){
-    JSONObject m=media.optJSONObject(k);if(m!=null&&uri.equals(m.optString("uri"))&&m.optString("mime").startsWith("video/")){found=true;break;}
+    JSONObject m=media.optJSONObject(k);if(m!=null&&uri.equals(m.optString("uri"))&&m.optString("mime").startsWith("video/")){found=true;playbackDurationUs=Math.max(0,m.optLong("duration_ms"))*1000L;break;}
    }break;
   }
   if(!found){forgetPreview(id);return;}
   requestPreview(uri,true);
  }
  private void render(){
+  stopPlayback();playbackSeek=null;playbackTime=null;playbackPositionUs=0;playbackDurationUs=0;
   previewRequest++;
   if(decodeCancel!=null)decodeCancel.set(true);
   persistSession();
@@ -105,7 +167,7 @@ public final class MainActivity extends Activity {
   for(String n:names){TextView t=action(n,n.equals(workspace),()->{workspace=n;render();});LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(wide?-1:-2,-2);lp.setMargins(dp(3),dp(3),dp(3),dp(3));nav.addView(t,lp);}
   ScrollView scroll=new ScrollView(this);body=column();body.setPadding(dp(12),dp(4),dp(12),dp(8));scroll.addView(body);content.addView(scroll,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
   body.addView(label(workspace,28,colors[2]));
-  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0)mediaLibrary();restorePreview();}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
+  if(workspace.equals("Settings"))settings();else if(workspace.equals("Projects")){projectsHub();}else{if(selectedProject!=0){body.addView(label("Active project #"+selectedProject,18,colors[2]));body.addView(action("Project settings",true,this::activeSettings));}if(workspace.equals("Edit")){TextView previewStatus=label("Initializing Vulkan preview…",15,colors[3]);body.addView(previewStatus);android.view.SurfaceView preview=new android.view.SurfaceView(this);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(300)));livePreview=new VulkanPreview(preview,previewStatus);playbackControls();body.addView(action("Show GPU test pattern",false,this::clearPreview));if(selectedProject!=0)mediaLibrary();restorePreview();}body.addView(label("Workspace reserved for "+workspace,18,colors[2]));body.addView(label("Editing engine integration is not available in this build.",15,colors[3]));}
  }
  private void choice(String heading,String[] options,String current,java.util.function.Consumer<String> cb){body.addView(label(heading,17,colors[2]));LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);for(String item:options){TextView t=action(item,item.equals(current),()->cb.accept(item));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(4);row.addView(t,p);}body.addView(row);}
  private void settings(){body.addView(action("Export project backup",true,()->backupPicker(true)));body.addView(action("Restore project backup",false,()->backupPicker(false)));body.addView(action("Check for updates",true,this::checkUpdates));body.addView(action("Vulkan GPU diagnostics",true,this::gpuDiagnostics));body.addView(action("Trim idle GPU textures",false,()->GPU_EXEC.execute(()->{nativeGpuTrim();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Idle textures released",Toast.LENGTH_SHORT).show();});})));body.addView(action("Release GPU resources",false,()->{GPU_EXEC.execute(()->{nativeGpuRelease();runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"GPU context released",Toast.LENGTH_SHORT).show();});});}));choice("Theme",new String[]{"Midnight","Amoled","Light"},theme,v->{theme=v;save();});choice("Accent",new String[]{"Violet","Blue","Teal","Rose"},accent,v->{accent=v;save();});choice("Interface scale",new String[]{"85","100","115","130"},Integer.toString(scale),v->{scale=Integer.parseInt(v);save();});Switch toggle=new Switch(this);toggle.setText("Compact spacing");toggle.setTextColor(colors[2]);toggle.setChecked(compact);toggle.setOnCheckedChangeListener((b,c)->{compact=c;save();});body.addView(toggle);body.addView(action("Reset appearance",false,()->{theme="Midnight";accent="Violet";scale=100;compact=false;save();}));}
@@ -282,9 +344,9 @@ public final class MainActivity extends Activity {
 
  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)GPU_EXEC.execute(()->nativeGpuRelease());else GPU_EXEC.execute(()->nativeGpuTrim());}
 
- @Override protected void onPause(){activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
+ @Override protected void onPause(){stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();activityResumed=true;if(livePreview!=null)livePreview.resume();restorePreview();}
- @Override protected void onDestroy(){activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
+ @Override protected void onDestroy(){stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
 
  private JSONObject mediaCall(long id,String mode,String raw)throws Exception{
   JSONObject result=new JSONObject(nativeMedia(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),id,mode,raw));
@@ -346,12 +408,13 @@ public final class MainActivity extends Activity {
    if(!m.isNull("channels"))details+=" · "+m.optInt("channels")+" ch";
    card.addView(label(details,13,colors[3]));TextView status=label("Checking source…",13,colors[3]);card.addView(status);
    MEDIA_EXEC.execute(()->{boolean ok=MediaProbe.accessible(getApplicationContext(),uri);runOnUiThread(()->{if(!isDestroyed()&&status.isAttachedToWindow())status.setText(ok?"Source available":"Missing or inaccessible source — import again");});});
-   if(m.optString("mime").startsWith("video/")){card.addView(action("Preview video frame",true,()->previewVideo(uri)));card.addView(action("Test video decoder",true,()->testDecoder(uri,name)));}
+   if(m.optString("mime").startsWith("video/")){card.addView(action("Preview video frame",true,()->{playbackDurationUs=Math.max(0,m.optLong("duration_ms"))*1000L;previewVideo(uri);}));card.addView(action("Test video decoder",true,()->testDecoder(uri,name)));}
    card.addView(action("Remove from project",false,()->new android.app.AlertDialog.Builder(this).setTitle("Remove media?").setMessage("The original file will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{try{mediaCall(id,"remove",uri);if(uri.equals(savedPreview(id)))forgetPreview(id);render();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}).show()));
   }
  }
 
  private void testDecoder(String uri,String name){
+  if(videoPlaying){stopPlayback();Toast.makeText(this,"Playback paused; tap decoder test again",Toast.LENGTH_SHORT).show();return;}
   if(!DECODE_BUSY.compareAndSet(false,true)){Toast.makeText(this,"A decoder test is already running",Toast.LENGTH_SHORT).show();return;}
   final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
   android.app.AlertDialog progress=new android.app.AlertDialog.Builder(this).setTitle("Decoding "+name).setMessage("Testing up to 30 video frames. No source changes.").setNegativeButton("Cancel",(d,w)->cancel.set(true)).create();
@@ -370,7 +433,7 @@ public final class MainActivity extends Activity {
   });
  }
 
- private void previewVideo(String uri){requestPreview(uri,false);}
+ private void previewVideo(String uri){stopPlayback();playbackPositionUs=0;requestPreview(uri,false);}
  private void requestPreview(String uri,boolean restoring){
   final VulkanPreview target=livePreview;final long id=selectedProject;
   if(target==null||id==0||!activityResumed)return;
@@ -393,7 +456,7 @@ public final class MainActivity extends Activity {
     JSONObject result=VideoDecode.run(getApplicationContext(),android.net.Uri.parse(uri),cancel,f->frame[0]=f);
     runOnUiThread(()->{
      if(isDestroyed()||!activityResumed||cancel.get()||token!=previewRequest||livePreview!=target||selectedProject!=id||frame[0]==null)return;
-     target.showFrame(frame[0]);
+     target.showFrame(frame[0]);playbackPositionUs=frame[0].pts;updatePlaybackUi();
      if(!restoring)Toast.makeText(this,result.optString("classification")+" · "+result.optString("decoder"),Toast.LENGTH_LONG).show();
     });
    }catch(Exception e){runOnUiThread(()->{

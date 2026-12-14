@@ -134,6 +134,12 @@ pub fn upload(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[Vec<u8>;3]
  if w==0||h==0||w>p.max_dimension||h>p.max_dimension||u64::from(w)*u64::from(h)>8_294_400{return Err("invalid video dimensions".into());}
  let sizes=[(w,h),((w+1)/2,(h+1)/2),((w+1)/2,(h+1)/2)];
  for (i,(a,b)) in sizes.iter().copied().enumerate(){if planes[i].len()!=a as usize*b as usize{return Err("invalid plane length".into());}}
+ if let Some(video)=p.video.as_mut(){if video.w==w&&video.h==h{
+  p.device.push_error_scope(wgpu::ErrorFilter::Validation);
+  for (i,(a,b)) in sizes.iter().copied().enumerate(){p.queue.write_texture(wgpu::ImageCopyTexture{texture:&video._planes[i],mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&planes[i],wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(a),rows_per_image:Some(b)},wgpu::Extent3d{width:a,height:b,depth_or_array_layers:1});}
+  let bytes:Vec<u8>=[rotation,standard,range,p.config.format.is_srgb() as u32].iter().flat_map(|v|v.to_ne_bytes()).collect();p.queue.write_buffer(&video._params,0,&bytes);video.rotation=rotation;
+  if let Some(e)=pollster::block_on(p.device.pop_error_scope()){return Err(e.to_string());}return Ok(());
+ }}
  p.device.push_error_scope(wgpu::ErrorFilter::Validation);
  let textures=std::array::from_fn(|i|{let (a,b)=sizes[i];let t=p.device.create_texture(&wgpu::TextureDescriptor{label:Some("Video YUV plane"),size:wgpu::Extent3d{width:a,height:b,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::R8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
  p.queue.write_texture(wgpu::ImageCopyTexture{texture:&t,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&planes[i],wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(a),rows_per_image:Some(b)},wgpu::Extent3d{width:a,height:b,depth_or_array_layers:1});t});

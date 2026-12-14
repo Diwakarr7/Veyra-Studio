@@ -18,11 +18,18 @@ final class VulkanPreview implements SurfaceHolder.Callback {
  private static native String nativeUpload(int w,int h,int rotation,int standard,int range,byte[] y,byte[] u,byte[] v);
  private static native void nativeClear();
  private volatile VideoFrame selected;
- private VideoFrame uploaded;
+ private volatile VideoFrame uploaded;
  private boolean ready;
+ private volatile long presentedPts=-1;
+ private volatile boolean playing;
+ private volatile boolean renderFailed;
+ long position(){return presentedPts;}
+ boolean failed(){return renderFailed;}
+ void setPlaying(boolean value){playing=value;}
+ boolean pending(){VideoFrame f=selected;return f!=null&&(f!=uploaded||presentedPts!=f.pts);}
  boolean hasFrame(){return selected!=null;}
- void showFrame(VideoFrame frame){selected=frame;}
- void clearFrame(){selected=null;}
+ void showFrame(VideoFrame frame){renderFailed=false;selected=frame;}
+ void clearFrame(){selected=null;presentedPts=-1;playing=false;}
  private static final ScheduledExecutorService WORKER=Executors.newSingleThreadScheduledExecutor();
  private final Handler ui=new Handler(Looper.getMainLooper());
  private final SurfaceView view;
@@ -44,7 +51,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
  private void restart(){
   final int token=++generation;final Surface s=view.getHolder().getSurface();
   WORKER.execute(()->{
-   nativeClose();ready=false;uploaded=null;
+   nativeClose();ready=false;uploaded=null;renderFailed=false;
    if(token!=generation||!enabled||!available||!s.isValid())return;
    String result=nativeOpen(s,width,height);
    if(token!=generation){nativeClose();return;}
@@ -59,18 +66,19 @@ final class VulkanPreview implements SurfaceHolder.Callback {
   if(wanted!=uploaded){
    if(wanted==null){nativeClear();uploaded=null;}
    else{String result=nativeUpload(wanted.w,wanted.h,wanted.rotation,wanted.standard,wanted.range,wanted.y,wanted.u,wanted.v);
-    if(!"OK".equals(result)){selected=null;uploaded=null;nativeClear();message(token,"Video upload failed: "+result);WORKER.schedule(()->tick(token,started,previous),1000,TimeUnit.MILLISECONDS);return;}
-    uploaded=wanted;
+    if(!"OK".equals(result)){renderFailed=true;selected=null;uploaded=null;nativeClear();message(token,"Video upload failed: "+result);WORKER.schedule(()->tick(token,started,previous),1000,TimeUnit.MILLISECONDS);return;}
+    uploaded=wanted;presentedPts=-1;
    }
   }
+  if(uploaded!=null&&uploaded==wanted&&presentedPts==uploaded.pts&&!playing&&previous>0){WORKER.schedule(()->tick(token,started,previous),100,TimeUnit.MILLISECONDS);return;}
   long frames=nativeFrame(width,height);
-  if(frames<0){message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
+  if(frames<0){renderFailed=true;message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
   long elapsed=System.nanoTime()-started;
-  if(uploaded!=null){message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · still preview");}else if(frames==1||frames/30>previous/30){
+  if(uploaded!=null&&frames>previous){presentedPts=uploaded.pts;message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · "+(playing?"playing":"paused"));}else if(frames==1||frames/30>previous/30){
    double fps=frames*1e9/Math.max(1,elapsed);
    message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
   }
-  long delay=Math.max(0,(uploaded!=null?250_000_000L:33_333_333L)-(System.nanoTime()-begin));
+  long delay=Math.max(0,(uploaded!=null? (playing?5_000_000L:100_000_000L):33_333_333L)-(System.nanoTime()-begin));
   WORKER.schedule(()->tick(token,started,frames),delay,TimeUnit.NANOSECONDS);
  }
 }
