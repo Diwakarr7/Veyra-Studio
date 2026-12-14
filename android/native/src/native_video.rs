@@ -124,7 +124,7 @@ fn array(env:&JNIEnv,values:&[i64])->jlongArray{match env.new_long_array(values.
  match result{Ok(Ok(Some(f)))=>{let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let meta=[id,f.w as i64,f.h as i64,f.rotation as i64,f.standard as i64,f.range as i64,f.pts];let mut q=FRAMES.lock().unwrap_or_else(|e|e.into_inner());while q.len()>=4{q.pop_front();}q.push_back((id,Arc::new(f)));array(&env,&meta)},Ok(Ok(None))=>array(&env,&[0]),Ok(Err(e)) if e=="retry"=>array(&env,&[-1]),Ok(Err(e))=>{let _=env.throw_new("java/io/IOException",e);null_mut()},Err(_)=>{let _=env.throw_new("java/io/IOException","native decoder panic");null_mut()}}
 }
 #[no_mangle]pub extern "system" fn Java_studio_veyra_app_NativeVideo_nativeClose(_env:JNIEnv,_:jni::objects::JObject){DECODER.with(|d|*d.borrow_mut()=None);}
-#[no_mangle]pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadFrame(env:JNIEnv,_:JClass,id:i64)->jni::sys::jstring{
+#[no_mangle]pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadFrame(env:JNIEnv,_:jni::objects::JObject,id:i64)->jni::sys::jstring{
  let result=std::panic::catch_unwind(||{let frame=FRAMES.lock().unwrap_or_else(|e|e.into_inner()).iter().find(|(i,_)|*i==id).map(|(_,f)|Arc::clone(f)).ok_or("native frame expired".to_owned())?;super::surface::upload_ref(frame.w,frame.h,frame.rotation,frame.standard,frame.range,[&frame.planes[0],&frame.planes[1],&frame.planes[2]])});
  let msg=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"native frame upload panic".into()};env.new_string(msg).map(|s|s.into_raw()).unwrap_or(null_mut())
 }

@@ -59,17 +59,17 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeGpuTrim(_env:JNI
 
 mod surface;
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeOpen(env:JNIEnv,_class:JClass,window:jni::objects::JObject,w:i32,h:i32)->jstring{
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeOpen(env:JNIEnv,_this:jni::objects::JObject,window:jni::objects::JObject,w:i32,h:i32)->jstring{
  let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||surface::open(&env,&window,w.max(0)as u32,h.max(0)as u32)));
  let message=match result{Ok(Ok(v))=>format!("OK: Vulkan {}",v),Ok(Err(e))=>e,Err(_)=>"Vulkan surface initialization panicked".into()};
  env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeFrame(_env:JNIEnv,_class:JClass,w:i32,h:i32)->i64{
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeFrame(_env:JNIEnv,_this:jni::objects::JObject,w:i32,h:i32)->i64{
  match std::panic::catch_unwind(||surface::frame(w.max(0)as u32,h.max(0)as u32)){Ok(Ok(v))=>v as i64,_=>-1}
 }
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIEnv,_class:JClass){let _=std::panic::catch_unwind(surface::close);}
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIEnv,_this:jni::objects::JObject){let _=std::panic::catch_unwind(surface::close);}
 
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JNIEnv,_class:JClass,path:JString,id:i64,mode:JString,input:JString)->jstring{
@@ -84,7 +84,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JN
 }
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUpload(env:JNIEnv,_class:JClass,w:i32,h:i32,rotation:i32,standard:i32,range:i32,y:jni::objects::JByteArray,u:jni::objects::JByteArray,v:jni::objects::JByteArray)->jstring{
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUpload(env:JNIEnv,_this:jni::objects::JObject,w:i32,h:i32,rotation:i32,standard:i32,range:i32,y:jni::objects::JByteArray,u:jni::objects::JByteArray,v:jni::objects::JByteArray)->jstring{
  let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
   if w<=0||h<=0||i64::from(w)*i64::from(h)>8_294_400{return Err("invalid frame size".into());}
   let planes=[env.convert_byte_array(&y).map_err(|e|e.to_string())?,env.convert_byte_array(&u).map_err(|e|e.to_string())?,env.convert_byte_array(&v).map_err(|e|e.to_string())?];
@@ -93,7 +93,7 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUpload(env:JNIE
  let message=match result{Ok(Ok(()))=>"OK".into(),Ok(Err(e))=>e,Err(_)=>"Video upload panicked".into()};env.new_string(message).map(|v|v.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClear(_env:JNIEnv,_class:JClass){surface::clear_video();}
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClear(_env:JNIEnv,_this:jni::objects::JObject){surface::clear_video();}
 
 // Clock is scoped to the single serialized Android decode worker, not the UI thread.
 thread_local! { static PLAYBACK_CLOCK: std::cell::RefCell<veyra_core::playback::PlaybackClock> = Default::default(); }
@@ -164,7 +164,7 @@ pub extern "system" fn Java_studio_veyra_app_LayerPreview_nativeComposite(mut en
 
 mod live_layers;
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite(mut env:JNIEnv,_class:JClass,w:i32,h:i32,description:JString,planes:jni::objects::JObjectArray)->jstring{
+pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite(mut env:JNIEnv,_this:jni::objects::JObject,w:i32,h:i32,description:JString,planes:jni::objects::JObjectArray)->jstring{
  let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
   if !(1..=7680).contains(&w)||!(1..=7680).contains(&h){return Err("invalid canvas".into());}
   let raw=String::from(env.get_string(&description).map_err(|e|e.to_string())?);

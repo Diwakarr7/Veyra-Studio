@@ -132,3 +132,6 @@ Build 45 passed CI. Share persistent two-layer decode/frame schedule between pre
 
 ### 7A.4.3 Compatibility decoder migration
 Build 46 passed Android and Rust CI; offline composition exporter still awaits physical acceptance. Replace VideoDecode.java with Kotlin object, retaining @JvmStatic run/stream overloads, Consumer<VideoFrame> ABI, codec ranking, flexible YUV validation, diagnostic JSON, seek preroll, stall deadlines, cancellation and cleanup. No native ABI change, no intended playback behavior change. Remaining Java sources: VulkanPreview and MainActivity. Internal CI; consolidate device tests after migration. 
+
+### 7A.4.4 Kotlin Vulkan preview migration
+Replace VulkanPreview.java with Kotlin class while preserving public Java-callable methods, one shared serialized worker, surface lifecycle and generation checks, identity-based frame presentation acknowledgements, pause gate, native handle and composite upload, performance counters and diagnostic throttling. Seven JNI receivers migrated from static JClass to instance JObject, symbol names/argument types retained. Mark nativeOpen failure explicitly. Remaining Java source MainActivity.java. Internal CI; device acceptance pending, including offline export. 
