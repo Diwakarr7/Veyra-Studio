@@ -46,3 +46,5 @@ pub mod projects;
 pub mod texture_pool;
 
 pub mod playback;
+
+pub mod video_planes;

@@ -17,6 +17,9 @@ final class VulkanPreview implements SurfaceHolder.Callback {
  private static native void nativeClose();
  private static native String nativeUpload(int w,int h,int rotation,int standard,int range,byte[] y,byte[] u,byte[] v);
  private static native void nativeClear();
+ private static native String nativeUploadFrame(long id);
+ private volatile String backend="Java MediaCodec";
+ void setBackend(String value){backend=value;}
  private volatile VideoFrame selected;
  private volatile VideoFrame uploaded;
  private boolean ready;
@@ -65,7 +68,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
   VideoFrame wanted=selected;
   if(wanted!=uploaded){
    if(wanted==null){nativeClear();uploaded=null;}
-   else{String result=nativeUpload(wanted.w,wanted.h,wanted.rotation,wanted.standard,wanted.range,wanted.y,wanted.u,wanted.v);
+   else{String result=wanted.nativeId!=0?nativeUploadFrame(wanted.nativeId):nativeUpload(wanted.w,wanted.h,wanted.rotation,wanted.standard,wanted.range,wanted.y,wanted.u,wanted.v);
     if(!"OK".equals(result)){renderFailed=true;selected=null;uploaded=null;nativeClear();message(token,"Video upload failed: "+result);WORKER.schedule(()->tick(token,started,previous),1000,TimeUnit.MILLISECONDS);return;}
     uploaded=wanted;presentedPts=-1;
    }
@@ -74,7 +77,7 @@ final class VulkanPreview implements SurfaceHolder.Callback {
   long frames=nativeFrame(width,height);
   if(frames<0){renderFailed=true;message(token,"Vulkan presentation failed. Leave and reopen Edit to retry.");nativeClose();return;}
   long elapsed=System.nanoTime()-started;
-  if(uploaded!=null&&frames>previous){presentedPts=uploaded.pts;message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · "+(playing?"playing":"paused"));}else if(frames==1||frames/30>previous/30){
+  if(uploaded!=null&&frames>previous){presentedPts=uploaded.pts;message(token,"Vulkan video frame · "+uploaded.w+" × "+uploaded.h+" · PTS "+uploaded.pts+" µs · "+(playing?"playing":"paused")+" · "+(wanted.nativeId!=0?"Rust NDK":backend));}else if(frames==1||frames/30>previous/30){
    double fps=frames*1e9/Math.max(1,elapsed);
    message(token,String.format(java.util.Locale.ROOT,"Vulkan live preview · %d frames · %.1f FPS",frames,fps));
   }

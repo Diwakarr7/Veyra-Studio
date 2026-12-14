@@ -15,6 +15,7 @@ final class PlaybackSession {
  PlaybackSession(String uri){this.uri=uri;}
  synchronized void pause(){paused=true;revision++;notifyAll();}
  synchronized void resume(){paused=false;revision++;notifyAll();}
+ synchronized void resetTiming(){revision++;notifyAll();}
  synchronized void close(){cancel.set(true);notifyAll();}
  private void check(){if(cancel.get())throw new CancellationException();}
  private void waitForChange(long ms){

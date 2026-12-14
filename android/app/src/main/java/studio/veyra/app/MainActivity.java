@@ -119,7 +119,17 @@ public final class MainActivity extends Activity {
    if(session.cancel.get())return;
    DECODE_BUSY.set(true);
    try{
-    VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),seekUs,play);
+    try{
+     NativeVideo.stream(getApplicationContext(),android.net.Uri.parse(uri),session,target,seekUs,play);
+    }catch(java.util.concurrent.CancellationException e){throw e;}
+    catch(Exception | UnsatisfiedLinkError e){
+     if(session.cancel.get())throw new java.util.concurrent.CancellationException();
+     target.setBackend("Java fallback");
+     session.resetTiming();
+     long resume=target.position();
+     long fallbackSeek=play&&resume>=seekUs?resume:seekUs;
+     VideoDecode.stream(getApplicationContext(),android.net.Uri.parse(uri),session.cancel,frame->session.offer(frame,target,play),fallbackSeek,play);
+    }
     session.drain(target);
    }catch(java.util.concurrent.CancellationException ignored){}
    catch(Exception e){runOnUiThread(()->{if(token==previewRequest&&!isDestroyed()&&!session.cancel.get())Toast.makeText(this,"Playback: "+e.getMessage(),Toast.LENGTH_LONG).show();});}

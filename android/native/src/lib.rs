@@ -101,3 +101,5 @@ pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeResetClock(_e
 pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeDelayNs(_env:JNIEnv,_class:JClass,pts:i64,now:i64)->i64{
  PLAYBACK_CLOCK.with(|c|c.borrow_mut().delay_ns(pts,now))
 }
+
+mod native_video;

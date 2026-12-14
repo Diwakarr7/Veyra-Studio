@@ -128,7 +128,8 @@ struct Out { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
  return vec4<f32>(rgb,1.0);
 }"#;
 pub fn clear_video(){if let Some(p)=PREVIEW.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){p.video=None;}}
-pub fn upload(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[Vec<u8>;3])->Result<(),String>{
+pub fn upload(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[Vec<u8>;3])->Result<(),String>{upload_ref(w,h,rotation,standard,range,[&planes[0],&planes[1],&planes[2]])}
+pub fn upload_ref(w:u32,h:u32,rotation:u32,standard:u32,range:u32,planes:[&[u8];3])->Result<(),String>{
  let mut guard=PREVIEW.lock().map_err(|_|"preview lock poisoned")?;
  let p=guard.as_mut().ok_or("preview not initialized")?;
  if w==0||h==0||w>p.max_dimension||h>p.max_dimension||u64::from(w)*u64::from(h)>8_294_400{return Err("invalid video dimensions".into());}
