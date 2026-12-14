@@ -135,3 +135,6 @@ Build 46 passed Android and Rust CI; offline composition exporter still awaits p
 
 ### 7A.4.4 Kotlin Vulkan preview migration
 Replace VulkanPreview.java with Kotlin class while preserving public Java-callable methods, one shared serialized worker, surface lifecycle and generation checks, identity-based frame presentation acknowledgements, pause gate, native handle and composite upload, performance counters and diagnostic throttling. Seven JNI receivers migrated from static JClass to instance JObject, symbol names/argument types retained. Mark nativeOpen failure explicitly. Remaining Java source MainActivity.java. Internal CI; device acceptance pending, including offline export. 
+
+### 7A.4.5A MainActivity decomposition: updater
+Build 47 passed; Build 48 pending at start. Extract release lookup, bounded download, exact package/version/signature verification, PackageInstaller session and installed notice to Kotlin AppUpdates. Preserve existing UI entry points, release URL, signer checks, download limits and project-safe update flow. MainActivity still Java; continue decomposing independent features before final translation. Internal CI, no new APK publication.

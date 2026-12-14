@@ -301,84 +301,14 @@ public final class MainActivity extends Activity {
   });
  }
 
- private boolean updateBusy=false;
+ private AppUpdates appUpdates;
+ private AppUpdates updates(){if(appUpdates==null)appUpdates=new AppUpdates(this);return appUpdates;}
  private void checkUpdates(){
-  if(updateBusy)return;updateBusy=true;
+  if(updates().isBusy())return;
   LinearLayout target=body;TextView status=label("Checking GitHub Releases…",15,colors[2]);target.addView(status);
-  final long installed;try{android.content.pm.PackageInfo p=getPackageManager().getPackageInfo(getPackageName(),0);installed=android.os.Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;}catch(Exception e){updateBusy=false;status.setText("Cannot read installed version");return;}
-  new Thread(()->{
-   String message;String download=null;long available=0;
-   java.net.HttpURLConnection conn=null;
-   try{
-    conn=(java.net.HttpURLConnection)new java.net.URL("https://api.github.com/repos/Diwakarr7/Veyra-Studio/releases/latest").openConnection();
-    conn.setConnectTimeout(10000);conn.setReadTimeout(10000);conn.setRequestProperty("Accept","application/vnd.github+json");
-    int code=conn.getResponseCode();
-    if(code==404){message="No published update yet. Installed build: "+installed;}
-    else if(code!=200){message="Update check unavailable (HTTP "+code+").";}
-    else{
-     java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-     try(java.io.InputStream in=conn.getInputStream()){byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(bytes.size()+n>1048576)throw new java.io.IOException("Response too large");bytes.write(buf,0,n);}}
-     JSONObject release=new JSONObject(bytes.toString("UTF-8"));String tag=release.optString("tag_name");
-     if(!tag.matches("build-[0-9]{1,10}"))throw new java.io.IOException("Invalid release version");
-     long latest=Long.parseLong(tag.substring(6));available=latest;
-     if(latest<=installed){message="You are up to date. Installed build: "+installed;}
-     else{
-      String expected="https://github.com/Diwakarr7/Veyra-Studio/releases/download/"+tag+"/veyra-studio-arm64.apk";
-      org.json.JSONArray assets=release.optJSONArray("assets");
-      if(assets!=null)for(int i=0;i<assets.length();i++){JSONObject a=assets.optJSONObject(i);if(a!=null&&expected.equals(a.optString("browser_download_url"))){download=expected;break;}}
-      message=download==null?"New release found, but no compatible APK asset.":"Update available: build "+latest+" (installed "+installed+"). Android checks the APK signature before installation.";
-     }
-    }
-   }catch(Exception e){message="Update check failed. Check your internet connection and try again.";}finally{if(conn!=null)conn.disconnect();}
-   final String text=message,url=download;final long version=available;runOnUiThread(()->{updateBusy=false;if(isFinishing()||isDestroyed()||body!=target)return;status.setText(text);if(url!=null)new android.app.AlertDialog.Builder(this).setTitle("Update available").setMessage(text+"\n\nDownload and install inside Veyra Studio?").setNegativeButton("Later",null).setPositiveButton("Update",(dialog,which)->downloadUpdate(url,version)).show();else new android.app.AlertDialog.Builder(this).setTitle("Software update").setMessage(text).setPositiveButton("OK",null).show();});
-  },"veyra-update-check").start();
+  updates().check(status,()->body==target);
  }
-
- private void downloadUpdate(String url,long version){
-  if(updateBusy)return;
-  if(!getPackageManager().canRequestPackageInstalls()){
-   new android.app.AlertDialog.Builder(this).setTitle("Allow app updates").setMessage("Android requires permission to install updates from Veyra Studio. Enable it, return here, then check for updates again.").setNegativeButton("Cancel",null).setPositiveButton("Open settings",(d,w)->startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+getPackageName())))).show();return;
-  }
-  updateBusy=true;
-  android.app.ProgressDialog progress=new android.app.ProgressDialog(this);progress.setTitle("Downloading update");progress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);progress.setMax(100);progress.setIndeterminate(true);progress.setCancelable(false);progress.show();
-  new Thread(()->{
-   java.io.File file=null;java.net.HttpURLConnection conn=null;int sessionId=-1;
-   android.content.pm.PackageInstaller installer=getPackageManager().getPackageInstaller();
-   try{
-    file=java.io.File.createTempFile("veyra-update-",".apk",getCacheDir());
-    conn=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();conn.setConnectTimeout(15000);conn.setReadTimeout(30000);
-    if(conn.getResponseCode()!=200)throw new java.io.IOException("Download HTTP "+conn.getResponseCode());
-    long total=conn.getContentLengthLong(),limit=512L*1024*1024;if(total>limit)throw new java.io.IOException("Update too large");
-    long done=0;int previous=-1;
-    try(java.io.InputStream in=conn.getInputStream();java.io.FileOutputStream out=new java.io.FileOutputStream(file)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){done+=n;if(done>limit)throw new java.io.IOException("Update too large");out.write(b,0,n);if(total>0){int percent=(int)(100*done/total);if(percent!=previous){previous=percent;final int p=percent;runOnUiThread(()->{if(!isDestroyed()){progress.setIndeterminate(false);progress.setProgress(p);}});}}}out.getFD().sync();}
-    if(total>0&&done!=total)throw new java.io.IOException("Incomplete download");
-    android.content.pm.PackageManager pm=getPackageManager();
-    int flag=android.os.Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
-    android.content.pm.PackageInfo candidate=pm.getPackageArchiveInfo(file.getAbsolutePath(),flag),current=pm.getPackageInfo(getPackageName(),flag);
-    if(candidate==null||!getPackageName().equals(candidate.packageName))throw new java.io.IOException("Unexpected APK package");
-    long cv=android.os.Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode;
-    long iv=android.os.Build.VERSION.SDK_INT>=28?current.getLongVersionCode():current.versionCode;
-    if(cv!=version||cv<=iv)throw new java.io.IOException("Unexpected update version");
-    android.content.pm.Signature[] a=android.os.Build.VERSION.SDK_INT>=28?candidate.signingInfo.getApkContentsSigners():candidate.signatures;
-    android.content.pm.Signature[] b=android.os.Build.VERSION.SDK_INT>=28?current.signingInfo.getApkContentsSigners():current.signatures;
-    if(a==null||b==null||a.length==0||!new java.util.HashSet<>(java.util.Arrays.asList(a)).equals(new java.util.HashSet<>(java.util.Arrays.asList(b))))throw new java.io.IOException("Signing key differs. Existing projects are safe. Do not uninstall.");
-    android.content.pm.PackageInstaller.SessionParams params=new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);params.setAppPackageName(getPackageName());params.setSize(file.length());
-    sessionId=installer.createSession(params);
-    try(android.content.pm.PackageInstaller.Session session=installer.openSession(sessionId);java.io.InputStream in=new java.io.FileInputStream(file);java.io.OutputStream out=session.openWrite("base.apk",0,file.length())){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);session.fsync(out);}
-    android.content.Intent callback=new android.content.Intent(this,UpdateReceiver.class);callback.setAction("studio.veyra.app.UPDATE_RESULT");
-    int flags=android.app.PendingIntent.FLAG_UPDATE_CURRENT;if(android.os.Build.VERSION.SDK_INT>=31)flags|=android.app.PendingIntent.FLAG_MUTABLE;
-    android.app.PendingIntent pending=android.app.PendingIntent.getBroadcast(this,sessionId,callback,flags);
-    getSharedPreferences("updates",MODE_PRIVATE).edit().putLong("pending_version",version).commit();
-    try(android.content.pm.PackageInstaller.Session session=installer.openSession(sessionId)){session.commit(pending.getIntentSender());}sessionId=-1;
-    runOnUiThread(()->{updateBusy=false;if(!isDestroyed()){progress.dismiss();Toast.makeText(this,"Confirm installation in Android. Reopen Veyra when finished.",Toast.LENGTH_LONG).show();}});
-   }catch(Exception e){if(sessionId>=0)try{installer.abandonSession(sessionId);}catch(Exception ignored){}getSharedPreferences("updates",MODE_PRIVATE).edit().remove("pending_version").apply();final String reason=e.getMessage();runOnUiThread(()->{updateBusy=false;if(!isDestroyed()){progress.dismiss();new android.app.AlertDialog.Builder(this).setTitle("Update not installed").setMessage(reason).setPositiveButton("OK",null).show();}});}
-   finally{if(conn!=null)conn.disconnect();if(file!=null)file.delete();}
-  },"veyra-update-download").start();
- }
- private void showUpdatedNotice(){
-  android.content.SharedPreferences p=getSharedPreferences("updates",MODE_PRIVATE);long pending=p.getLong("pending_version",0);if(pending==0)return;
-  try{android.content.pm.PackageInfo i=getPackageManager().getPackageInfo(getPackageName(),0);long code=android.os.Build.VERSION.SDK_INT>=28?i.getLongVersionCode():i.versionCode;if(code>=pending){p.edit().remove("pending_version").apply();new android.app.AlertDialog.Builder(this).setTitle("Update installed").setMessage("Veyra Studio has restarted on build "+code+". Your local projects are preserved.").setPositiveButton("OK",null).show();}}catch(Exception ignored){}
- }
+ private void showUpdatedNotice(){updates().showUpdatedNotice();}
 
  private static final int BACKUP_EXPORT=4101,BACKUP_IMPORT=4102;
  private void backupPicker(boolean export){
