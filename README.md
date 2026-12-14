@@ -2,7 +2,7 @@
 
 Rust-first, offline-first video editing, motion graphics and compositing workstation. Android ARM64 tablets are the first platform; the engine is intended to be portable.
 
-Current implementation: native Android workspace, project catalog and composition settings, project metadata backup/restore, in-app update checker/installer integration, Vulkan shader verification and persistent offscreen GPU context. Live video editing and export are not implemented yet. Permanent signing and end-to-end updates are pending.
+Current implementation (Build 55): Rust project/catalog and timeline editing, Kotlin View-based Android workspace, SAF media import and backup, Vulkan video presentation, compatibility playback/audio, single-track Media3 export and bounded two-layer preview. Experimental: native NDK video decoding and silent composite MP4 export. Permanent signing and signed release publication are implemented. Earlier compatibility playback was device-tested; consolidated Build 55 runtime acceptance and export verification remain pending. Planned: ProjectSession, shared audio-master transport, native PCM/AAudio, zero-copy GPU pipeline, Render DAG and Compose tablet workstation. See architecture for status and constraints.
 
 - [Development roadmap](ROADMAP.md)
 - [Engine architecture](ARCHITECTURE.md)

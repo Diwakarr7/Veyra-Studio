@@ -156,3 +156,19 @@ Build 53 passed Android and Rust CI, including Kotlin PlaybackController and cor
 
 ### 7A.4.6 Consolidated device acceptance gate
 Build 54 passed Rust core and Android APK CI. Publish signed ARM64 acceptance build with unchanged application sources. Verify update/install, project restoration, media import, source preview and seek/pause/resume, timeline editing and playback, two-layer preview, single-track audio MP4 and silent composite MP4 export/save. Record failures and audio drift; no runtime pass claimed before device evidence. Next engineering phase: shared Rust transport clock and native audio pipeline.
+
+## Approved architecture-first sequence (Build 55 baseline)
+This supersedes earlier future ordering, not historical implementation records. Documentation pass only; no runtime changes. Track completed acceptance criteria separately from estimated maturity.
+- [x] Architecture contracts, README, roadmap, GPU targets, diagram and ADR-001–004/010.
+- [ ] Baseline acceptance: compare Kotlin activity behavior against prior Java and fix regressions; device-test Build 55 or corrected successor.
+- [ ] 1A.1 Session ownership, in-memory commands, revisions and undo parity.
+- [ ] 1A.2 Serialized asynchronous atomic persistence, recovery and fault injection.
+- [ ] 1A.3 JNI/Kotlin lifecycle, catalog coherence and immutable export snapshots.
+- [ ] 1B.1 Shared transport state machine, coherent clock and generation tests.
+- [ ] 1B.2 Frame-counted SPSC PCM and concurrency tests.
+- [ ] 1B.3 PCM conversion, resampling, channel mapping and mixing.
+- [ ] 1C.1 AAudio FFI/output and lifecycle; 1C.2 native audio decoding; 1C.3 hardware timing; 1C.4 adaptive video pacing; 1C.5 persistent seek; 1C.6 consolidated device acceptance.
+- [ ] 2 Hardware-buffer Vulkan input/output feasibility, measured fallback, linear FP16 and color metadata; audio-inclusive offline export.
+- [ ] 3 Evaluated Render DAG, typed animation, nested compositions, caching and effects.
+- [ ] 4 Tablet Compose shell and custom timeline/graph canvas; professional feature expansion and portability follow existing scope.
+Draft ADR-005–009 immediately before relevant implementation using device evidence. Targets: steady A/V drift within ±20 ms, cached seek under 100 ms, zero callback allocations/locks, no immediate edit-path disk writes, bounded memory, schema compatibility. Targets are not measured results. Keep compatibility paths until acceptance; no bit-identical cross-device encoder guarantee.
