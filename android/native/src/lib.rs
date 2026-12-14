@@ -23,7 +23,7 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeSettings(mut env
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:JNIEnv,_class:JClass)->jstring {env.new_string(WORKSPACES.join("|")).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeProjects(mut env:JNIEnv,_class:JClass,path:JString,request:JString)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeProjects(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,request:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&request)?);
@@ -42,7 +42,7 @@ mod gpu;
 pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuSmoke(env:JNIEnv,_this:jni::objects::JObject)->jstring{let result=std::panic::catch_unwind(gpu::smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"GPU initialization or rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeBackup(mut env:JNIEnv,_class:JClass,path:JString,mode:JString,input:JString)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeBackup(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
@@ -72,7 +72,7 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeFrame(_env:JNIE
 pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIEnv,_this:jni::objects::JObject){let _=std::panic::catch_unwind(surface::close);}
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeMedia(mut env:JNIEnv,_class:JClass,path:JString,id:i64,mode:JString,input:JString)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeMedia(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
@@ -111,7 +111,7 @@ mod native_video;
 // One active timeline history; saved edits survive process restart, history is session-local.
 static TIMELINE_HISTORY:std::sync::Mutex<Option<(String,u64,veyra_core::timeline::TimelineHistory)>>=std::sync::Mutex::new(None);
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env:JNIEnv,_class:JClass,path:JString,id:i64,input:JString)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeTimeline(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&input)?);let id=u64::try_from(id)?;
@@ -134,7 +134,7 @@ mod compositor;
 pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeCompositorSmoke(env:JNIEnv,_this:jni::objects::JObject)->jstring{let result=std::panic::catch_unwind(gpu::compositor_smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"Compositor rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeLayerPlan(mut env:JNIEnv,_class:JClass,path:JString,id:i64,frame:i64)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeLayerPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,frame:i64)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;let frame=u64::try_from(frame)?;
@@ -190,7 +190,7 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite
 }
 
 #[no_mangle]
-pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositeExportPlan(mut env:JNIEnv,_class:JClass,path:JString,id:i64,width:i32,height:i32,video_only:jni::sys::jboolean)->jstring{
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeCompositeExportPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,width:i32,height:i32,video_only:jni::sys::jboolean)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
   let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;

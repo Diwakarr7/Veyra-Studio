@@ -141,3 +141,6 @@ Build 47 passed; Build 48 pending at start. Extract release lookup, bounded down
 
 ### 7A.4.5B MainActivity decomposition: diagnostics
 Build 48 passed Android/Rust CI. Move engine report sharing, hardware/Vulkan checks, compositor pixel validation, GPU diagnostic bitmap display, and GPU trim/release to Kotlin DiagnosticsController. Five native methods move to instance JNI receivers, keeping Rust implementation intact. One serialized GPU executor and busy guard remain shared across activity instances. MainActivity delegates actions and memory-trim events. Internal CI only. 
+
+### 7A.4.5C Kotlin project and media gateway
+Build 50 passed. Move catalog operations, timeline commands, render plans, bounded backup I/O, media metadata/import and source checks to Kotlin ProjectStore. Six JNI receivers moved to instance methods with unchanged Rust data contracts and storage path. Keep UI-thread catalog commits, persistent source permissions, serialized media worker and existing backup-copy semantics. MainActivity retains activity/result routing and UI only for this slice. Internal CI; no device publication. User approved consolidated physical testing only at meaningful gates.
