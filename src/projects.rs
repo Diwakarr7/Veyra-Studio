@@ -2,9 +2,9 @@
 use crate::Project;
 use serde::{Deserialize,Serialize};
 use std::{fs,io::{self,Write},path::Path};
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Entry {pub id:u64,pub project:Project,pub favorite:bool,pub archived:bool,pub deleted:bool,#[serde(default)]pub media:Vec<Media>}
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Catalog {pub version:u32,pub next_id:u64,pub entries:Vec<Entry>}
 impl Default for Catalog {fn default()->Self{Self{version:1,next_id:1,entries:vec![]}}}
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]

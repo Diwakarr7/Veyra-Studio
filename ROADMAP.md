@@ -172,3 +172,6 @@ This supersedes earlier future ordering, not historical implementation records. 
 - [ ] 3 Evaluated Render DAG, typed animation, nested compositions, caching and effects.
 - [ ] 4 Tablet Compose shell and custom timeline/graph canvas; professional feature expansion and portability follow existing scope.
 Draft ADR-005–009 immediately before relevant implementation using device evidence. Targets: steady A/V drift within ±20 ms, cached seek under 100 ms, zero callback allocations/locks, no immediate edit-path disk writes, bounded memory, schema compatibility. Targets are not measured results. Keep compatibility paths until acceptance; no bit-identical cross-device encoder guarantee.
+
+### 1A.1A — Isolated session core
+Introduce catalog-wide ProjectSession with Arc immutable snapshots, checked revisions, independent playback generation, transactional catalog/media/timeline operations and existing bounded timeline history. Preserve JSON schema; no Android/JNI integration or disk writes changed yet. Media and settings changes conservatively invalidate affected history. Persistence acknowledgements, journal, lifecycle and baseline device gate remain open. Add host tests for snapshot isolation, rollback, no-op revision, rename generation, undo/redo and schema parity. Internal CI only.
