@@ -1,6 +1,55 @@
 use jni::{JNIEnv, objects::{JClass,JString}, sys::{jstring,jintArray}};
 use veyra_core::Project;
-static CATALOG_LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
+// App-private catalog has one process-lifetime owner, including across Activity recreation.
+struct CatalogSession {
+ path:String,
+ session:veyra_core::session::ProjectSession,
+ writer:veyra_core::persistence::PersistenceWorker,
+}
+static CATALOG_SESSION:std::sync::Mutex<Option<CatalogSession>>=std::sync::Mutex::new(None);
+impl CatalogSession {
+ fn submit(&self) {
+  if self.session.dirty(){ self.writer.submit(self.session.snapshot()); }
+ }
+ fn update_status(&mut self)->std::io::Result<()> {
+  veyra_core::persistence::acknowledge_save(&mut self.session,self.writer.status().persisted_revision)
+ }
+}
+fn with_catalog<T>(path:&str,f:impl FnOnce(&mut CatalogSession)->Result<T,Box<dyn std::error::Error>>)->Result<T,Box<dyn std::error::Error>>{
+ let mut slot=CATALOG_SESSION.lock().map_err(|_|std::io::Error::other("catalog session poisoned"))?;
+ if slot.is_none(){
+  let p=std::path::PathBuf::from(path);
+  let catalog=veyra_core::persistence::recover(&p)?;
+  let session=veyra_core::session::ProjectSession::new(catalog)?;
+  let writer=veyra_core::persistence::PersistenceWorker::start(p)?;
+  *slot=Some(CatalogSession{path:path.into(),session,writer});
+ }
+ let owner=slot.as_mut().ok_or("catalog unavailable")?;
+ if owner.path!=path{return Err("another catalog is already open".into());}
+ owner.update_status()?;
+ let result=f(owner);
+ // Even if response construction fails after a successful edit, queue the revision.
+ owner.submit();
+ result
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeSaveStatus(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,flush:jni::sys::jboolean)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let p=String::from(env.get_string(&path)?);
+  // Do not open/read a catalog just because an uninitialized Activity pauses.
+  let mut slot=CATALOG_SESSION.lock().map_err(|_|std::io::Error::other("catalog session poisoned"))?;
+  let Some(owner)=slot.as_mut() else{return Ok(serde_json::json!({"dirty":false,"revision":0,"persisted_revision":0}));};
+  if owner.path!=p{return Err("another catalog is already open".into());}
+  owner.update_status()?;
+  owner.submit();
+  if flush!=0{owner.writer.request_flush();}
+  let status=owner.writer.status();
+  Ok(serde_json::json!({"dirty":owner.session.dirty(),"revision":owner.session.snapshot().revision(),"persisted_revision":status.persisted_revision,"save_error":status.last_error,"busy":status.busy}))
+ })();
+ let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
+ env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 #[path="../../../src/appearance.rs"] mod appearance;
 use appearance::{Appearance,Theme,Accent,WORKSPACES};
 #[no_mangle]
@@ -25,13 +74,13 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeWorkspaces(env:J
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeProjects(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,request:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
- let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&request)?);
  let req:veyra_core::projects::Request=serde_json::from_str(&raw)?;
- let write=req.action!="list"&&req.action!="open";let path=std::path::Path::new(&p);
- let mut catalog=veyra_core::projects::Catalog::load(path)?;let selected=catalog.apply(req)?;
- if write{catalog.save(path)?;}
- Ok(serde_json::json!({"entries":catalog.entries,"selected":selected}))
+ with_catalog(&p,|owner|{
+  let selected=owner.session.apply_catalog(req)?;
+  let snapshot=owner.session.snapshot();
+  Ok(serde_json::json!({"entries":snapshot.catalog().entries,"selected":selected}))
+ })
  })();
  let response=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};
  env.new_string(response.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
@@ -44,10 +93,12 @@ pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeGpuSmok
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeBackup(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
- let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
- let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
- match mode.as_str(){"export"=>Ok(serde_json::json!({"backup":c.backup_json()?,"count":c.entries.len()})),"import"=>{let count=c.merge_backup(&raw)?;c.save(path)?;Ok(serde_json::json!({"count":count}))},_=>Err("unknown backup operation".into())}
+ with_catalog(&p,|owner|match mode.as_str(){
+ "export"=>{let snapshot=owner.session.snapshot();let c=snapshot.catalog();Ok(serde_json::json!({"backup":c.backup_json()?,"count":c.entries.len()}))},
+ "import"=>{let count=owner.session.merge_backup(&raw)?;Ok(serde_json::json!({"count":count}))},
+ _=>Err("unknown backup operation".into())
+ })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -74,12 +125,12 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeClose(_env:JNIE
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeMedia(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,mode:JString,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
-  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
  let p=String::from(env.get_string(&path)?);let mode=String::from(env.get_string(&mode)?);let raw=String::from(env.get_string(&input)?);
-  let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
-  let id=u64::try_from(id)?;
-  let added=match mode.as_str(){"import"=>c.import_media(id,serde_json::from_str(&raw)?)?,"remove"=>{c.remove_media(id,&raw)?;0},_=>return Err("unknown media operation".into())};
-  c.save(path)?;Ok(serde_json::json!({"added":added}))
+ let id=u64::try_from(id)?;
+ with_catalog(&p,|owner|{
+ let added=match mode.as_str(){"import"=>owner.session.import_media(id,serde_json::from_str(&raw)?)?,"remove"=>{owner.session.remove_media(id,&raw)?;0},_=>return Err("unknown media operation".into())};
+ Ok(serde_json::json!({"added":added}))
+ })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -108,24 +159,20 @@ pub extern "system" fn Java_studio_veyra_app_PlaybackSession_nativeDelayNs(_env:
 
 mod native_video;
 
-// One active timeline history; saved edits survive process restart, history is session-local.
-static TIMELINE_HISTORY:std::sync::Mutex<Option<(String,u64,veyra_core::timeline::TimelineHistory)>>=std::sync::Mutex::new(None);
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeTimeline(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,input:JString)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
-  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let p=String::from(env.get_string(&path)?);let raw=String::from(env.get_string(&input)?);let id=u64::try_from(id)?;
-  let cmd:veyra_core::timeline::Command=serde_json::from_str(&raw)?;let write=!matches!(&cmd,veyra_core::timeline::Command::List);
-  let path=std::path::Path::new(&p);let mut c=veyra_core::projects::Catalog::load(path)?;
-  let mut slot=TIMELINE_HISTORY.lock().unwrap_or_else(|e|e.into_inner());
-  let mut history=slot.as_ref().filter(|(key,project,_)|key==&p&&*project==id).map(|(_,_,h)|h.clone()).unwrap_or_default();
-  let e=c.entries.iter_mut().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
-  history.apply(&mut e.project,&e.media,cmd)?;
+  let cmd:veyra_core::timeline::Command=serde_json::from_str(&raw)?;
+  with_catalog(&p,|owner|{
+  owner.session.apply_timeline(id,cmd)?;
+  let snapshot=owner.session.snapshot();
+  let e=snapshot.catalog().entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
   let (plan,preview_error)=match veyra_core::timeline::preview_plan(&e.project,&e.media){Ok(p)=>(serde_json::to_value(p)?,None),Err(e)=>(serde_json::Value::Null,Some(e))};
   let (live,live_error)=match veyra_core::timeline::live_plan(&e.project,&e.media){Ok(p)=>(serde_json::to_value(p)?,None),Err(e)=>(serde_json::Value::Null,Some(e))};
-  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":history.can_undo(),"can_redo":history.can_redo(),"preview_plan":plan,"preview_error":preview_error,"live_plan":live,"live_error":live_error});
-  if write{c.save(path)?;}
-  *slot=Some((p,id,history));Ok(result)
+  let result=serde_json::json!({"project":e.project,"duration_frames":veyra_core::timeline::duration(&e.project)?,"can_undo":owner.session.can_undo(id),"can_redo":owner.session.can_redo(id),"preview_plan":plan,"preview_error":preview_error,"live_plan":live,"live_error":live_error});
+  Ok(result)
+  })
  })();let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -136,10 +183,9 @@ pub extern "system" fn Java_studio_veyra_app_DiagnosticsController_nativeComposi
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeLayerPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,frame:i64)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
-  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;let frame=u64::try_from(frame)?;
-  let c=veyra_core::projects::Catalog::load(std::path::Path::new(&path))?;
-  let e=c.entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
+  let snapshot=with_catalog(&path,|owner|Ok(owner.session.snapshot()))?;
+  let e=snapshot.catalog().entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
   Ok(serde_json::to_value(veyra_core::timeline::layer_plan(&e.project,&e.media,frame)?)?)
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
@@ -192,10 +238,9 @@ pub extern "system" fn Java_studio_veyra_app_VulkanPreview_nativeUploadComposite
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_ProjectStore_nativeCompositeExportPlan(mut env:JNIEnv,_this:jni::objects::JObject,path:JString,id:i64,width:i32,height:i32,video_only:jni::sys::jboolean)->jstring{
  let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
-  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
   let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;
-  let c=veyra_core::projects::Catalog::load(std::path::Path::new(&path))?;
-  let e=c.entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
+  let snapshot=with_catalog(&path,|owner|Ok(owner.session.snapshot()))?;
+  let e=snapshot.catalog().entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
   Ok(serde_json::to_value(veyra_core::timeline::composite_export_plan(&e.project,&e.media,u32::try_from(width)?,u32::try_from(height)?,video_only!=0)?)?)
  })();
  let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};

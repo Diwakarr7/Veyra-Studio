@@ -181,3 +181,6 @@ Add bounded coalescing snapshot queue (450 ms debounce, 2 s maximum delay), seri
 
 ### 1A.2B — Background persistence worker
 Add dedicated serialized worker thread, bounded coalescing queue, async submit/flush request, revision status, timed flush barrier, error reporting and retry. Disk writes outside queue/session locks. Explicit flush before shutdown; shutdown/join must run off UI thread. Tests for latest revision durability and failed-path recovery. Still isolated from Android; legacy writer must be retired atomically at integration. Internal CI only.
+
+### 1A.3A — Android catalog session cutover
+Switch all six ProjectStore JNI operations to one process-lifetime catalog owner, with immutable snapshots for plans and backups, asynchronous worker submission and revision acknowledgements. Remove legacy synchronous writer and separate timeline history. Preserve existing JSON response/schema; request nonblocking flush on pause and report autosave failures while resumed. First load/recovery still synchronous; explicit non-UI durability barriers, history parity review, Kotlin migration comparison and physical acceptance pending. Debounce means a sudden kill can lose unjournaled edits. Internal CI only; no new device release yet.

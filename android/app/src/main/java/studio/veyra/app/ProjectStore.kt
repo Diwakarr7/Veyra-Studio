@@ -16,6 +16,8 @@ import java.util.concurrent.Executors
 class ProjectStore(context: Context) {
     private val app = context.applicationContext
     private val path = File(app.filesDir,"projects.json").absolutePath
+    private external fun nativeSaveStatus(path:String,flush:Boolean):String
+    fun saveStatus(flush:Boolean=false):JSONObject=checked(nativeSaveStatus(path,flush))
     private external fun nativeProjects(path:String,request:String):String
     private external fun nativeTimeline(path:String,id:Long,request:String):String
     private external fun nativeMedia(path:String,id:Long,mode:String,input:String):String

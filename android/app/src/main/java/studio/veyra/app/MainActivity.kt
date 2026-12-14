@@ -302,9 +302,19 @@ class MainActivity : Activity() {
         catch(e:Exception){AlertDialog.Builder(this).setTitle("Backup operation failed").setMessage(e.message).setPositiveButton("OK",null).show()}
     }
     override fun onTrimMemory(level:Int){super.onTrimMemory(level);if(initialized)diagnostics.maintain(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,false)}
-    override fun onPause(){if(initialized){playback.onPause();persistSession()};super.onPause()}
-    override fun onResume(){super.onResume();if(initialized)playback.onResume()}
-    override fun onDestroy(){if(initialized){exports.destroy(isChangingConfigurations);playback.destroy()};super.onDestroy()}
+    override fun onPause(){saveUi.removeCallbacks(saveCheck);if(initialized){playback.onPause();persistSession();try{store.saveStatus(true)}catch(e:Exception){toast("Save request failed: "+e.message,true)}};super.onPause()}
+    override fun onResume(){super.onResume();if(initialized){playback.onResume();reportSaveError();saveUi.postDelayed(saveCheck,1000)}}
+    private val saveUi=android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastSaveError:String?=null
+    private fun reportSaveError(){
+        val error=try{val s=store.saveStatus();if(s.isNull("save_error"))null else s.optString("save_error")}catch(e:Exception){e.message}
+        if(!error.isNullOrEmpty()&&error!=lastSaveError)toast("Autosave failed; retrying: "+error,true)
+        lastSaveError=error
+    }
+    private val saveCheck=object:Runnable{
+        override fun run(){if(initialized){reportSaveError();saveUi.postDelayed(this,1000)}}
+    }
+    override fun onDestroy(){saveUi.removeCallbacks(saveCheck);if(initialized){exports.destroy(isChangingConfigurations);playback.destroy()};super.onDestroy()}
     private fun pickMedia(){
         if(selectedProject==0L)return
         mediaPickerProject=selectedProject;persistSession()
