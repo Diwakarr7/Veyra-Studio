@@ -13,14 +13,6 @@ public final class MainActivity extends Activity {
  private static native String nativeSettings(String theme,String accent,int scale,boolean compact);
  private static native String nativeWorkspaces();
  private static final int MEDIA_PICK=4201;
- private static final int VIDEO_EXPORT_PICK=4307;
- private static final java.util.concurrent.ExecutorService EXPORT_IO=java.util.concurrent.Executors.newSingleThreadExecutor();
- private TimelineExport exporter;
- private java.util.concurrent.atomic.AtomicBoolean compositeExportCancel;
- private boolean exporting(){return exporter!=null||compositeExportCancel!=null||exportCopying;}
- private java.io.File pendingExport;
- private boolean exportCopying=false;
- private android.app.AlertDialog exportDialog;
  private static final java.util.concurrent.ExecutorService DECODE_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor();
  private static final java.util.concurrent.atomic.AtomicBoolean DECODE_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private java.util.concurrent.atomic.AtomicBoolean decodeCancel;
@@ -37,7 +29,7 @@ public final class MainActivity extends Activity {
    restoreSession(state);restoreExport(state);render();showUpdatedNotice();
   }catch(Exception|LinkageError e){TextView v=new TextView(this);v.setText("Veyra Studio: startup error");setContentView(v);}
  }
- @Override protected void onSaveInstanceState(Bundle out){out.putString("workspace",workspace);out.putLong("selectedProject",selectedProject);out.putLong("mediaPickerProject",mediaPickerProject);if(pendingExport!=null&&!exportCopying)out.putString("pendingExport",pendingExport.getAbsolutePath());super.onSaveInstanceState(out);}
+ @Override protected void onSaveInstanceState(Bundle out){out.putString("workspace",workspace);out.putLong("selectedProject",selectedProject);out.putLong("mediaPickerProject",mediaPickerProject);exports().saveState(out);super.onSaveInstanceState(out);}
  private void save(){prefs.edit().putString("settings",nativeSettings(theme,accent,scale,compact)).apply();render();}
  private GradientDrawable bg(int c,int radius){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(radius));return g;}
  private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -286,7 +278,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,android.content.Intent data){
   super.onActivityResult(request,result,data);
-  if(request==VIDEO_EXPORT_PICK){if(result==RESULT_OK&&data!=null&&data.getData()!=null)saveExport(data.getData());else if(pendingExport!=null)Toast.makeText(this,"Export retained temporarily; use Save last export",Toast.LENGTH_LONG).show();return;}
+  if(request==ExportController.PICK){exports().result(result,data);return;}
   if(request==MEDIA_PICK){if(result==RESULT_OK&&data!=null)importPickedMedia(data,mediaPickerProject);mediaPickerProject=0;persistSession();return;}
   if((request!=BACKUP_EXPORT&&request!=BACKUP_IMPORT)||result!=RESULT_OK||data==null||data.getData()==null)return;
   android.net.Uri uri=data.getData();
@@ -301,7 +293,7 @@ public final class MainActivity extends Activity {
 
  @Override protected void onPause(){stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);persistSession();if(livePreview!=null)livePreview.pause();super.onPause();}
  @Override protected void onResume(){super.onResume();activityResumed=true;if(livePreview!=null)livePreview.resume();restorePreview();}
- @Override protected void onDestroy(){cancelExport();if(!isChangingConfigurations()&&!exportCopying&&pendingExport!=null){pendingExport.delete();pendingExport=null;}stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
+ @Override protected void onDestroy(){exports().destroy(isChangingConfigurations());stopPlayback();activityResumed=false;previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);if(livePreview!=null){livePreview.dispose();livePreview=null;}super.onDestroy();}
 
  private JSONObject mediaCall(long id,String mode,String raw)throws Exception{return store().media(id,mode,raw);}
  private void pickMedia(){
@@ -337,10 +329,10 @@ public final class MainActivity extends Activity {
  }
  private String mediaName(String uri,JSONObject catalog){org.json.JSONArray es=catalog==null?null:catalog.optJSONArray("entries");if(es!=null)for(int i=0;i<es.length();i++){JSONObject e=es.optJSONObject(i);if(e==null||e.optLong("id")!=selectedProject)continue;org.json.JSONArray ms=e.optJSONArray("media");if(ms!=null)for(int k=0;k<ms.length();k++){JSONObject m=ms.optJSONObject(k);if(m!=null&&uri.equals(m.optString("uri")))return m.optString("name","Clip");}}return "Clip";}
 
- private void restoreExport(Bundle state){
-  if(state==null)return;String path=state.getString("pendingExport");if(path==null)return;
-  try{java.io.File f=new java.io.File(path).getCanonicalFile(),dir=new java.io.File(getCacheDir(),"exports").getCanonicalFile();if(dir.equals(f.getParentFile())&&f.getName().startsWith("veyra-")&&f.getName().endsWith(".mp4")&&f.isFile()&&f.length()>0)pendingExport=f;}catch(java.io.IOException ignored){}
- }
+ private ExportController exportController;
+ private ExportController exports(){if(exportController==null)exportController=new ExportController(this,DECODE_EXEC,()->{stopPlayback();previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);},this::render);return exportController;}
+ private boolean exporting(){return exports().busy();}
+ private void restoreExport(Bundle state){exports().restore(state);}
  private void exportOptions(org.json.JSONArray plan,JSONObject project){
   if(exporting()){Toast.makeText(this,"An export is already running",Toast.LENGTH_SHORT).show();return;}
   LinearLayout form=column();form.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -353,28 +345,7 @@ public final class MainActivity extends Activity {
   android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Export timeline").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Render MP4",null).create();
   dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{try{int a=Integer.parseInt(width.getText().toString()),b=Integer.parseInt(height.getText().toString());if(a<2||b<2||a>3840||b>3840||a%2!=0||b%2!=0||(long)a*b>8294400L)throw new NumberFormatException();dialog.dismiss();beginExport(plan,a,b,audio.isChecked());}catch(NumberFormatException e){Toast.makeText(this,"Use even dimensions up to 4K UHD pixels",Toast.LENGTH_LONG).show();}}));dialog.show();
  }
- private void cancelExport(){
-  if(compositeExportCancel!=null)compositeExportCancel.set(true);
-  TimelineExport e=exporter;exporter=null;if(e!=null)try{e.cancel();}catch(Exception ignored){}
-  if(exportDialog!=null){exportDialog.dismiss();exportDialog=null;}
- }
- private void beginExport(org.json.JSONArray plan,int width,int height,boolean audio){
-  if(exporting())return;
-  stopPlayback();previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);
-  if(pendingExport!=null){pendingExport.delete();pendingExport=null;}
-  exportDialog=new android.app.AlertDialog.Builder(this).setTitle("Rendering timeline").setMessage("Preparing MP4… Keep Veyra open.").setNegativeButton("Cancel",(d,w)->cancelExport()).create();
-  exportDialog.setCancelable(false);exportDialog.show();
-  // Wait for the serialized preview worker to release its decoder before opening export codecs.
-  TimelineExport e=new TimelineExport(this);exporter=e;
-  DECODE_EXEC.execute(()->runOnUiThread(()->{
-   if(exporter!=e||isDestroyed()||isFinishing())return;
-   e.start(plan,width,height,audio,new TimelineExport.Callback(){
-    public void progress(int percent){if(exporter==e&&exportDialog!=null)exportDialog.setMessage("Rendering MP4 · "+percent+"%");}
-    public void completed(java.io.File file){if(exporter!=e||isDestroyed()){file.delete();return;}exporter=null;if(exportDialog!=null){exportDialog.dismiss();exportDialog=null;}pendingExport=file;pickExportDestination();}
-    public void failed(String message){if(exporter!=e||isDestroyed())return;exporter=null;if(exportDialog!=null){exportDialog.dismiss();exportDialog=null;}new android.app.AlertDialog.Builder(MainActivity.this).setTitle("Export failed").setMessage(message).setPositiveButton("OK",null).show();}
-   });
-  }));
- }
+ private void beginExport(org.json.JSONArray plan,int width,int height,boolean audio){exports().start(plan,width,height,audio);}
  private void compositeExportOptions(JSONObject project){
   if(exporting())return;
   LinearLayout form=column();int w=project.optInt("width",1920),h=project.optInt("height",1080);double scale=Math.min(1.0,Math.min(1920.0/w,Math.min(1920.0/h,Math.sqrt(2073600.0/((double)w*h)))));
@@ -384,42 +355,7 @@ public final class MainActivity extends Activity {
    try{int a=Integer.parseInt(width.getText().toString()),z=Integer.parseInt(height.getText().toString());JSONObject plan=store().compositeExportPlan(selectedProject,a,z);if(plan.has("error"))throw new IllegalArgumentException(plan.getString("error"));beginCompositeExport(plan);}catch(Exception e){Toast.makeText(this,String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
   }).show();
  }
- private void beginCompositeExport(JSONObject plan){
-  if(exporting())return;if(pendingExport!=null){Toast.makeText(this,"Save the previous export first",Toast.LENGTH_LONG).show();return;}
-  stopPlayback();previewRequest++;if(decodeCancel!=null)decodeCancel.set(true);
-  final java.util.concurrent.atomic.AtomicBoolean token=new java.util.concurrent.atomic.AtomicBoolean(false);compositeExportCancel=token;
-  exportDialog=new android.app.AlertDialog.Builder(this).setTitle("Rendering composition").setMessage("Preparing silent MP4… Keep Veyra open.").setNegativeButton("Cancel",(d,w)->cancelExport()).create();exportDialog.setCancelable(false);exportDialog.show();
-  DECODE_EXEC.execute(()->{
-   java.io.File result=null;String error=null;final int[] last={-1};
-   try{if(!token.get())result=CompositeExport.render(getApplicationContext(),plan,token,percent->{if(percent!=last[0]){last[0]=percent;runOnUiThread(()->{if(compositeExportCancel==token&&exportDialog!=null)exportDialog.setMessage("Rendering composition · "+percent+"%");});}});}catch(java.util.concurrent.CancellationException ignored){}catch(Exception|LinkageError e){error=String.valueOf(e.getMessage());}
-   final java.io.File file=result;final String failure=error;
-   runOnUiThread(()->{if(compositeExportCancel!=token||isDestroyed()||isFinishing()){if(file!=null)file.delete();return;}compositeExportCancel=null;if(exportDialog!=null){exportDialog.dismiss();exportDialog=null;}if(token.get()){if(file!=null)file.delete();return;}if(file!=null){pendingExport=file;pickExportDestination();}else new android.app.AlertDialog.Builder(this).setTitle("Composition export failed").setMessage(failure==null?"No output":failure).setPositiveButton("OK",null).show();});
-  });
- }
- private void pickExportDestination(){
-  if(pendingExport==null||!pendingExport.isFile()||exportCopying)return;
-  android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
-  intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType("video/mp4");intent.putExtra(android.content.Intent.EXTRA_TITLE,"Veyra-"+System.currentTimeMillis()+".mp4");
-  try{startActivityForResult(intent,VIDEO_EXPORT_PICK);}catch(Exception e){Toast.makeText(this,"Cannot open save picker",Toast.LENGTH_LONG).show();}
- }
- private void saveExport(android.net.Uri destination){
-  final java.io.File file=pendingExport;if(file==null||!file.isFile()||exportCopying){Toast.makeText(this,"No completed export",Toast.LENGTH_LONG).show();return;}
-  exportCopying=true;
-  android.app.AlertDialog saving=new android.app.AlertDialog.Builder(this).setTitle("Saving MP4").setMessage("Copying completed video to selected destination…").setCancelable(false).create();saving.show();
-  EXPORT_IO.execute(()->{
-   String error=null;
-   try(java.io.InputStream in=new java.io.FileInputStream(file);java.io.OutputStream out=getContentResolver().openOutputStream(destination,"wt")){
-    if(out==null)throw new java.io.IOException("Cannot open destination");byte[] buf=new byte[256*1024];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);out.flush();
-   }catch(Exception e){error=String.valueOf(e.getMessage());}
-   final String failure=error;if(failure==null)file.delete();
-   runOnUiThread(()->{exportCopying=false;if(failure==null)pendingExport=null;if(isDestroyed()||isFinishing())return;saving.dismiss();
-    if(failure==null){Toast.makeText(this,"MP4 saved successfully",Toast.LENGTH_LONG).show();render();}
-    else{new android.app.AlertDialog.Builder(this).setTitle("Save failed").setMessage(failure+"\nThe private rendered file is retained. The selected destination may contain a partial copy.").setNegativeButton("Close",null).setPositiveButton("Retry",(d,w)->pickExportDestination()).show();render();}
-   });
-  });
- }
-
-
+ private void beginCompositeExport(JSONObject plan){exports().startComposite(plan);}
  private void transformDialog(JSONObject clip){
   JSONObject style=clip.optJSONObject("style");
   final String[] keys={"x","y","scale_x","scale_y","rotation_deg","opacity"};
@@ -471,7 +407,7 @@ public final class MainActivity extends Activity {
   else body.addView(label("Timeline playback: "+data.optString("preview_error","unavailable"),13,colors[3]));
   JSONObject live=data.optJSONObject("live_plan");if(live!=null){tools.addView(action("Play composition (silent)",true,()->startComposite(live,0,true)));tools.addView(action("Export composition (silent)",true,()->compositeExportOptions(project)));}else if(data.optLong("duration_frames")>0)body.addView(label("Live composition: "+data.optString("live_error","unavailable"),13,colors[3]));
   if(data.optLong("duration_frames")>0)tools.addView(action("Composite frame",true,()->timelineNumbers("Preview composition frame",new String[]{"Frame (0–"+(data.optLong("duration_frames")-1)+")"},new long[]{0},v->previewComposite(v[0]))));
-  if(pendingExport!=null&&!exportCopying)tools.addView(action("Save last export",false,this::pickExportDestination));
+  if(exports().canSave())tools.addView(action("Save last export",false,()->exports().pick()));
   for(int ti=0;ti<tracks.length();ti++){
    JSONObject track=tracks.optJSONObject(ti);if(track==null)continue;final int trackIndex=ti;
    body.addView(label(track.optString("name"),15,colors[2]));LinearLayout clips=new LinearLayout(this);HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.addView(clips);body.addView(scroll);
