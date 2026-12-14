@@ -24,6 +24,7 @@ final class NativeVideo {
  }
  static void stream(Context context,Uri uri,PlaybackSession session,VulkanPreview target,long seek,boolean play)throws Exception{
   String codec=hardwareCodec(context,uri);
+  target.setDecoderDiagnostic("Trying native codec: "+codec);
   try(AssetFileDescriptor afd=context.getContentResolver().openAssetFileDescriptor(uri,"r")){
    if(afd==null||afd.getLength()<=0)throw new IOException("Native decoder requires a bounded file descriptor");
    try{
@@ -35,11 +36,12 @@ final class NativeVideo {
      if(m[0]<0){if(System.nanoTime()>deadline)throw new IOException("Native decode timed out");continue;}
      if(m.length!=7)throw new IOException("Invalid native metadata");
      target.setBackend("Rust NDK · "+codec);
+     if(!seen)target.setDecoderDiagnostic("Native decoder active: "+codec);
      session.offer(VideoFrame.nativeFrame(m),target,play);seen=true;deadline=System.nanoTime()+15_000_000_000L;
      if(!play)return;
     }
     throw new CancellationException();
-   }finally{nativeClose();}
+   }catch(CancellationException e){throw e;}catch(Exception e){throw new IOException(codec+" · "+e.getMessage(),e);}finally{nativeClose();}
   }
  }
 }

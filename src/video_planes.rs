@@ -32,3 +32,7 @@ pub fn pack_plane(src:&[u8],row:usize,pixel:usize,x:usize,y:usize,w:usize,h:usiz
  Ok(out)
 }
 #[cfg(test)] mod stride_tests{use super::*;#[test]fn interleaved(){assert_eq!(pack_plane(&[1,9,2,9,0,0,3,9,4,9,0,0],6,2,0,0,2,2).unwrap(),vec![1,2,3,4]);}#[test]fn short_and_overflow(){assert!(pack_plane(&[0;4],4,2,0,0,3,1).is_err());assert!(pack_plane(&[0;4],4,1,0,1,1,1).is_err());assert!(pack_plane(&[],4,1,0,usize::MAX,1,2).is_err());}}
+
+/// Surface mode does not expose a meaningful byte count for ordinary video frames.
+pub fn surface_frame(size:i32,flags:u32,pts:i64,seek:i64)->bool{size>=0&&flags&2==0&&!(flags&4!=0&&size==0)&&pts>=seek}
+#[cfg(test)]mod surface_tests{use super::*;#[test]fn surface_zero_size(){assert!(surface_frame(0,0,100,0));assert!(!surface_frame(0,4,100,0));assert!(!surface_frame(0,2,100,0));assert!(!surface_frame(0,0,99,100));assert!(surface_frame(10,4,100,0));}}

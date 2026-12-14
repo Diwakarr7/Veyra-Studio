@@ -19,7 +19,8 @@ Rust-first cross-platform editing engine, Android ARM64 tablets first. CapCut ac
 - [x] Phase 6C: AVC/HEVC and 4K still rendering, visual SDR comparison, switching and decoder regression verified; per-project preview restoration user-confirmed.
 - [ ] Phase 7A: build 23 device verified 720p playback, pause/resume and seeking; resume delay observed; 4K, HEVC and lifecycle performance pending.
 - [x] Phase 7A.1: persistent codec session and Rust clock; user confirmed no noticeable pause/resume delay on build 24.
-- [ ] Phase 7A.2: NDK hardware decoder and Rust-owned frames for playback/seek, Java fallback retained; CI/device gate pending.
+- [ ] Phase 7A.2: build 25 fallback playback confirmed; native backend not verified.
+- [ ] Phase 7A.2.1: native stage diagnostics, explicit CPU-readable YUV reader, flexible color request and zero-size surface output handling; device retest pending.
 
 ## Milestone 1: usable editing vertical slice
 Keep existing phase identifiers where possible; this is the new execution order.

@@ -24,7 +24,8 @@ extern "C"{
  fn AMediaCodec_dequeueOutputBuffer(p:P,info:*mut Info,timeout:i64)->isize;
  fn AMediaCodec_releaseOutputBuffer(p:P,i:usize,render:bool)->i32;
  fn AMediaCodec_getOutputFormat(p:P)->P;
- fn AImageReader_new(w:i32,h:i32,format:i32,max:i32,out:*mut P)->i32;
+ fn AImageReader_newWithUsage(w:i32,h:i32,format:i32,usage:u64,max:i32,out:*mut P)->i32;
+ fn AMediaFormat_setInt32(p:P,key:*const c_char,value:i32);
  fn AImageReader_delete(p:P);fn AImageReader_getWindow(p:P,out:*mut P)->i32;
  fn AImageReader_acquireNextImage(p:P,out:*mut P)->i32;
  fn AImage_delete(p:P);fn AImage_getFormat(p:P,out:*mut i32)->i32;
@@ -34,7 +35,7 @@ extern "C"{
  fn AImage_getPlaneRowStride(p:P,i:i32,out:*mut i32)->i32;
  fn AImage_getPlanePixelStride(p:P,i:i32,out:*mut i32)->i32;
 }
-fn ok(n:i32)->Result<(),String>{if n==0{Ok(())}else{Err(format!("NDK media status {n}"))}}
+fn ok(stage:&str,n:i32)->Result<(),String>{if n==0{Ok(())}else{Err(format!("{stage}: NDK media status {n}"))}}
 unsafe fn val(p:P,k:&[u8],default:i32)->i32{let mut v=default;if !p.is_null(){AMediaFormat_getInt32(p,k.as_ptr().cast(),&mut v);}v}
 struct Format(P);impl Drop for Format{fn drop(&mut self){if !self.0.is_null(){unsafe{AMediaFormat_delete(self.0);}}}}
 struct Image(P);impl Drop for Image{fn drop(&mut self){if !self.0.is_null(){unsafe{AImage_delete(self.0);}}}}
@@ -48,7 +49,7 @@ impl Decoder{
  unsafe fn open(fd:i32,offset:i64,length:i64,seek:i64,name:&CStr)->Result<Self,String>{
   let mut d=Self{ex:AMediaExtractor_new(),codec:null_mut(),reader:null_mut(),started:false,input_eos:false,output_eos:false,seek,rotation:0,standard:0,range:2,transfer:0};
   if d.ex.is_null()||offset<0||length<=0{return Err("invalid source".into());}
-  ok(AMediaExtractor_setDataSourceFd(d.ex,fd,offset,length))?;
+  ok("extractor source",AMediaExtractor_setDataSourceFd(d.ex,fd,offset,length))?;
   let mut track=None;
   for i in 0..AMediaExtractor_getTrackCount(d.ex){let f=Format(AMediaExtractor_getTrackFormat(d.ex,i));if f.0.is_null(){continue;}let mut mime=std::ptr::null();if AMediaFormat_getString(f.0,b"mime\0".as_ptr().cast(),&mut mime)&&!mime.is_null()&&CStr::from_ptr(mime).to_bytes().starts_with(b"video/"){track=Some((i,f));break;}}
   let (i,f)=track.ok_or("no video track")?;
@@ -58,25 +59,28 @@ impl Decoder{
   if d.transfer==6||d.transfer==7{return Err("HDR unsupported".into());}
   // Surface decoding may apply rotation itself; use Java fallback for rotated sources.
   if d.rotation!=0{return Err("rotated source uses Java fallback".into());}
-  ok(AMediaExtractor_selectTrack(d.ex,i))?;if seek>0{ok(AMediaExtractor_seekTo(d.ex,seek,0))?;}
-  ok(AImageReader_new(w,h,35,2,&mut d.reader))?;let mut window=null_mut();ok(AImageReader_getWindow(d.reader,&mut window))?;
+  ok("select track",AMediaExtractor_selectTrack(d.ex,i))?;if seek>0{ok("seek",AMediaExtractor_seekTo(d.ex,seek,0))?;}
+  // Explicit CPU-read usage for YUV surface output; no protected or PRIVATE buffers.
+  ok("reader creation",AImageReader_newWithUsage(w,h,35,3,3,&mut d.reader))?;let mut window=null_mut();ok("reader window",AImageReader_getWindow(d.reader,&mut window))?;
   if window.is_null(){return Err("image reader window unavailable".into());}
   d.codec=AMediaCodec_createCodecByName(name.as_ptr());if d.codec.is_null(){return Err("codec unavailable".into());}
-  ok(AMediaCodec_configure(d.codec,f.0,window,null_mut(),0))?;ok(AMediaCodec_start(d.codec))?;d.started=true;Ok(d)
+  // Request flexible YUV explicitly instead of relying on the codec default.
+  AMediaFormat_setInt32(f.0,b"color-format\0".as_ptr().cast(),0x7f420888);
+  ok("codec configure",AMediaCodec_configure(d.codec,f.0,window,null_mut(),0))?;ok("codec start",AMediaCodec_start(d.codec))?;d.started=true;Ok(d)
  }
  unsafe fn image(&self,pts:i64)->Result<Frame,String>{
   let deadline=Instant::now()+Duration::from_millis(500);let mut raw=null_mut();
   loop{let status=AImageReader_acquireNextImage(self.reader,&mut raw);if status==0&&!raw.is_null(){break;}if Instant::now()>=deadline{return Err(format!("image reader timeout {status}"));}std::thread::sleep(Duration::from_millis(2));}
-  let img=Image(raw);let mut format=0;let mut count=0;ok(AImage_getFormat(img.0,&mut format))?;ok(AImage_getNumberOfPlanes(img.0,&mut count))?;
-  if format!=35||count!=3{return Err("unsupported image format".into());}
-  let mut c=Rect{left:0,top:0,right:0,bottom:0};ok(AImage_getCropRect(img.0,&mut c))?;
+  let img=Image(raw);let mut format=0;let mut count=0;ok("image format",AImage_getFormat(img.0,&mut format))?;ok("image plane count",AImage_getNumberOfPlanes(img.0,&mut count))?;
+  if format!=35||count!=3{return Err(format!("unsupported image format {format}, planes {count}"));}
+  let mut c=Rect{left:0,top:0,right:0,bottom:0};ok("image crop",AImage_getCropRect(img.0,&mut c))?;
   let w=c.right.checked_sub(c.left).ok_or("crop overflow")?;let h=c.bottom.checked_sub(c.top).ok_or("crop overflow")?;
   if w<=0||h<=0||c.left<0||c.top<0||c.left%2!=0||c.top%2!=0||i64::from(w)*i64::from(h)>8_294_400{return Err("invalid crop".into());}
   let mut planes=[Vec::new(),Vec::new(),Vec::new()];
-  for i in 0..3{let mut ptr=null_mut();let mut len=0;let mut row=0;let mut pixel=0;ok(AImage_getPlaneData(img.0,i as i32,&mut ptr,&mut len))?;ok(AImage_getPlaneRowStride(img.0,i as i32,&mut row))?;ok(AImage_getPlanePixelStride(img.0,i as i32,&mut pixel))?;
+  for i in 0..3{let mut ptr=null_mut();let mut len=0;let mut row=0;let mut pixel=0;ok("plane data",AImage_getPlaneData(img.0,i as i32,&mut ptr,&mut len))?;ok("row stride",AImage_getPlaneRowStride(img.0,i as i32,&mut row))?;ok("pixel stride",AImage_getPlanePixelStride(img.0,i as i32,&mut pixel))?;
    if ptr.is_null()||len<=0||row<=0||pixel<=0{return Err("invalid image plane".into());}
    let shift=if i==0{0}else{1};let (pw,ph)=((w+shift)>>shift,(h+shift)>>shift);let x=c.left>>shift;let y=c.top>>shift;
-   planes[i]=veyra_core::video_planes::pack_plane(std::slice::from_raw_parts(ptr,len as usize),row as usize,pixel as usize,x as usize,y as usize,pw as usize,ph as usize).map_err(str::to_owned)?;
+   planes[i]=veyra_core::video_planes::pack_plane(std::slice::from_raw_parts(ptr,len as usize),row as usize,pixel as usize,x as usize,y as usize,pw as usize,ph as usize).map_err(|e|format!("plane {i}: {e}; row={row}, pixel={pixel}, len={len}, crop={w}x{h}"))?;
   }
   let standard=if self.standard==0{if h>=720{1}else{2}}else{self.standard};
   if ![1,2,4,6].contains(&standard)||self.transfer==6||self.transfer==7{return Err("unsupported color metadata".into());}
@@ -88,15 +92,16 @@ impl Decoder{
   while Instant::now()<until{
    if !self.input_eos{let i=AMediaCodec_dequeueInputBuffer(self.codec,2000);if i>=0{let mut cap=0;let ptr=AMediaCodec_getInputBuffer(self.codec,i as usize,&mut cap);if ptr.is_null(){return Err("input buffer unavailable".into());}
     let n=AMediaExtractor_readSampleData(self.ex,ptr,cap);
-    if n<0{ok(AMediaCodec_queueInputBuffer(self.codec,i as usize,0,0,0,4))?;self.input_eos=true;}
-    else{if n as usize>cap||AMediaExtractor_getSampleFlags(self.ex)&2!=0{return Err("invalid/encrypted sample".into());}let pts=AMediaExtractor_getSampleTime(self.ex);if pts<0{return Err("negative sample timestamp".into());}ok(AMediaCodec_queueInputBuffer(self.codec,i as usize,0,n as usize,pts as u64,0))?;AMediaExtractor_advance(self.ex);}
+    if n<0{ok("queue input",AMediaCodec_queueInputBuffer(self.codec,i as usize,0,0,0,4))?;self.input_eos=true;}
+    else{if n as usize>cap||AMediaExtractor_getSampleFlags(self.ex)&2!=0{return Err("invalid/encrypted sample".into());}let pts=AMediaExtractor_getSampleTime(self.ex);if pts<0{return Err("negative sample timestamp".into());}ok("queue input",AMediaCodec_queueInputBuffer(self.codec,i as usize,0,n as usize,pts as u64,0))?;AMediaExtractor_advance(self.ex);}
    }else if i != -1{return Err(format!("input dequeue {i}"));}}
    let mut info=Info{offset:0,size:0,pts:0,flags:0};let out=AMediaCodec_dequeueOutputBuffer(self.codec,&mut info,2000);
    if out == -2{let f=Format(AMediaCodec_getOutputFormat(self.codec));self.standard=val(f.0,b"color-standard\0",self.standard);self.range=val(f.0,b"color-range\0",self.range);self.transfer=val(f.0,b"color-transfer\0",self.transfer);continue;}
    if out<0{if out != -1&&out != -3{return Err(format!("output dequeue {out}"));}continue;}
    self.output_eos=info.flags&4!=0;
-   let render=info.size>0&&info.flags&2==0&&info.pts>=self.seek;
-   ok(AMediaCodec_releaseOutputBuffer(self.codec,out as usize,render))?;
+   // Surface outputs may report zero byte size for real frames. Empty EOS is not rendered.
+   let render=veyra_core::video_planes::surface_frame(info.size,info.flags,info.pts,self.seek);
+   ok("release output",AMediaCodec_releaseOutputBuffer(self.codec,out as usize,render))?;
    if render{return self.image(info.pts).map(Some);}
    if self.output_eos{return Ok(None);}
   }
