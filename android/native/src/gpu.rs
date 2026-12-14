@@ -64,3 +64,10 @@ impl Context {
 }
 
 pub fn compositor_smoke()->Result<Value,String>{let mut guard=CONTEXT.lock().map_err(|_|"GPU context lock poisoned")?;if guard.is_none(){*guard=Some(pollster::block_on(init())?);}let c=guard.as_ref().unwrap();super::compositor::smoke(&c.device,&c.queue)}
+
+pub fn composite_pixels(canvas:[u32;2],layers:&[super::compositor::PixelLayer],pixels:&[i32])->Result<Vec<i32>,String>{
+ let mut guard=CONTEXT.lock().map_err(|_|"GPU context lock poisoned")?;
+ if guard.is_none(){*guard=Some(pollster::block_on(init())?);}
+ let c=guard.as_ref().ok_or("GPU context unavailable")?;
+ super::compositor::render_pixels(&c.device,&c.queue,canvas,layers,pixels)
+}

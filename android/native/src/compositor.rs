@@ -67,3 +67,44 @@ pub fn smoke(device:&wgpu::Device,queue:&wgpu::Queue)->Result<serde_json::Value,
  })();
  if let Some(e)=pollster::block_on(device.pop_error_scope()){return Err(e.to_string());}result
 }
+
+#[derive(serde::Deserialize)]
+pub struct PixelLayer{pub width:u32,pub height:u32,pub style:Style}
+/// Bounded still-preview adapter. The real-time pipeline does not use this CPU readback path.
+pub fn render_pixels(device:&wgpu::Device,queue:&wgpu::Queue,canvas:[u32;2],descs:&[PixelLayer],argb:&[i32])->Result<Vec<i32>,String>{
+ let [w,h]=canvas;
+ if w==0||h==0||w>960||h>960||descs.len()>8{return Err("still preview capacity exceeded".into());}
+ let mut count=0usize;
+ for d in descs{
+  if d.width==0||d.height==0||d.width>640||d.height>640{return Err("invalid decoded layer size".into());}
+  d.style.validate()?;count=count.checked_add((d.width*d.height) as usize).ok_or("pixel count overflow")?;
+ }
+ if count!=argb.len()||count>8*640*640{return Err("invalid pixel payload".into());}
+ device.push_error_scope(wgpu::ErrorFilter::Validation);
+ let result=(||->Result<Vec<i32>,String>{
+  let renderer=Compositor::new(device,wgpu::TextureFormat::Rgba8Unorm);
+  let mut offset=0;let mut textures=Vec::with_capacity(descs.len());
+  for d in descs{
+   let len=(d.width*d.height) as usize;
+   let bytes:Vec<u8>=argb[offset..offset+len].iter().flat_map(|v|{let [a,r,g,b]=v.to_be_bytes();[r,g,b,a]}).collect();offset+=len;
+   let extent=wgpu::Extent3d{width:d.width,height:d.height,depth_or_array_layers:1};
+   let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("Decoded media layer"),size:extent,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&bytes,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(d.width*4),rows_per_image:Some(d.height)},extent);textures.push(texture);
+  }
+  let views:Vec<_>=textures.iter().map(|t|t.create_view(&Default::default())).collect();
+  let layers:Vec<_>=descs.iter().zip(&views).map(|(d,view)|Layer{view,size:[d.width,d.height],style:d.style}).collect();
+  let target=device.create_texture(&wgpu::TextureDescriptor{label:Some("Still composite"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+  let row=(w*4+255)&!255;
+  let buf=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Bounded preview readback"),size:u64::from(row*h),usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+  let mut encoder=device.create_command_encoder(&Default::default());
+  renderer.render(device,queue,&mut encoder,&target.create_view(&Default::default()),canvas,&layers)?;
+  encoder.copy_texture_to_buffer(wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},wgpu::ImageCopyBuffer{buffer:&buf,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(row),rows_per_image:Some(h)}},wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
+  queue.submit(Some(encoder.finish()));
+  let slice=buf.slice(..);let(tx,rx)=std::sync::mpsc::channel();slice.map_async(wgpu::MapMode::Read,move|r|{let _=tx.send(r);});device.poll(wgpu::Maintain::Wait);
+  rx.recv().map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+  let bytes=slice.get_mapped_range();let mut result=Vec::with_capacity((w*h)as usize);
+  for line in bytes.chunks_exact(row as usize){for p in line[..(w*4)as usize].chunks_exact(4){result.push(i32::from_be_bytes([p[3],p[0],p[1],p[2]]));}}
+  drop(bytes);buf.unmap();Ok(result)
+ })();
+ if let Some(e)=pollster::block_on(device.pop_error_scope()){return Err(e.to_string());}result
+}

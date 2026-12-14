@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap,BTreeSet}, fs, io::{self,Write}, path::Path};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Clip { pub id: u64, pub media: String, pub start: u64, pub source_in: u64, pub duration: u64 }
+pub struct Clip { pub id: u64, pub media: String, pub start: u64, pub source_in: u64, pub duration: u64, #[serde(default)] pub style: compositor::Style }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track { pub name: String, pub clips: Vec<Clip> }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,13 +14,14 @@ impl Project {
         let mut ids=BTreeSet::new();
         for t in &self.tracks { let mut spans=Vec::new(); for c in &t.clips {
             if !ids.insert(c.id) || c.media.is_empty() || c.duration==0 || c.source_in.checked_add(c.duration).is_none() {return Err("invalid clip");}
+            c.style.validate()?;
             spans.push((c.start,c.start.checked_add(c.duration).ok_or("timeline overflow")?));
         } spans.sort_unstable(); if spans.windows(2).any(|w|w[0].1>w[1].0){return Err("overlapping clips on track");} }
         Ok(())
     }
     pub fn split(&mut self, id:u64, at:u64, new_id:u64) -> Result<(), &'static str> {
         self.validate()?; if self.tracks.iter().flat_map(|t| &t.clips).any(|c|c.id==new_id){return Err("duplicate id");}
-        for t in &mut self.tracks { if let Some(i)=t.clips.iter().position(|c|c.id==id){ let c=&mut t.clips[i]; if at<=c.start || at>=c.start+c.duration{return Err("split outside clip");} let offset=at-c.start; let right=Clip{id:new_id,media:c.media.clone(),start:at,source_in:c.source_in+offset,duration:c.duration-offset}; c.duration=offset; t.clips.insert(i+1,right); return Ok(()); }} Err("clip not found")
+        for t in &mut self.tracks { if let Some(i)=t.clips.iter().position(|c|c.id==id){ let c=&mut t.clips[i]; if at<=c.start || at>=c.start+c.duration{return Err("split outside clip");} let offset=at-c.start; let right=Clip{id:new_id,media:c.media.clone(),start:at,source_in:c.source_in+offset,duration:c.duration-offset,style:c.style}; c.duration=offset; t.clips.insert(i+1,right); return Ok(()); }} Err("clip not found")
     }
     pub fn save(&self,path:&Path)->io::Result<()> { self.validate().map_err(|e|io::Error::new(io::ErrorKind::InvalidData,e))?; let bytes=serde_json::to_vec_pretty(self).map_err(io::Error::other)?; let tmp=path.with_extension("veyra.tmp"); let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?; let result=(||{file.write_all(&bytes)?;file.sync_all()?;drop(file);fs::rename(&tmp,path)?; Ok(())})(); if result.is_err(){let _=fs::remove_file(&tmp);} result }
     pub fn load(path:&Path)->io::Result<Self>{let p:Self=serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;p.validate().map_err(|e|io::Error::new(io::ErrorKind::InvalidData,e))?;Ok(p)}

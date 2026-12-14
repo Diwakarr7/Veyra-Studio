@@ -16,6 +16,7 @@ pub enum Command{
  Reorder{id:u64,index:usize},
  Merge{left:u64,right:u64},
  Remove{id:u64},
+ SetStyle{id:u64,style:crate::compositor::Style},
  Undo,Redo,List,
 }
 #[derive(Clone,Default)]
@@ -23,7 +24,7 @@ pub struct TimelineHistory{
  current:Option<Vec<Track>>,undo:Vec<Vec<Track>>,redo:Vec<Vec<Track>>
 }
 #[derive(Serialize,Debug,PartialEq)]
-pub struct Sample<'a>{pub track:usize,pub id:u64,pub uri:&'a str,pub source_frame:u64,pub source_us:u64}
+pub struct Sample<'a>{pub track:usize,pub id:u64,pub uri:&'a str,pub source_frame:u64,pub source_us:u64,pub style:crate::compositor::Style}
 fn ratio(value:u64,num:u64,den:u64)->Result<u64>{
  if den==0{return Err("invalid timebase");}
  u64::try_from(u128::from(value)*u128::from(num)/u128::from(den)).map_err(|_|"time overflow")
@@ -50,18 +51,19 @@ fn end(t:&Track)->Result<u64>{t.clips.iter().try_fold(0,|e,c|Ok(e.max(c.start.ch
 pub fn duration(p:&Project)->Result<u64>{p.tracks.iter().try_fold(0,|e,t|Ok(e.max(end(t)?)))}
 pub fn samples(p:&Project,at:u64)->Result<Vec<Sample<'_>>>{
  p.validate()?;let mut out=vec![];
- for (track,t) in p.tracks.iter().enumerate(){for c in &t.clips{if at>=c.start&&at-c.start<c.duration{let source_frame=c.source_in.checked_add(at-c.start).ok_or("source overflow")?;out.push(Sample{track,id:c.id,uri:&c.media,source_frame,source_us:frame_to_us(p,source_frame)?});}}}
+ for (track,t) in p.tracks.iter().enumerate(){for c in &t.clips{if at>=c.start&&at-c.start<c.duration{let source_frame=c.source_in.checked_add(at-c.start).ok_or("source overflow")?;out.push(Sample{track,id:c.id,uri:&c.media,source_frame,source_us:frame_to_us(p,source_frame)?,style:c.style});}}}
  Ok(out)
 }
 fn edit(p:&mut Project,media:&[Media],cmd:Command)->Result<()>{
  match cmd{
- Command::Append{track,uri}=>{let duration=limit_for(p,media,&uri)?;let id=next_id(p)?;let t=p.tracks.get_mut(track).ok_or("track not found")?;let start=end(t)?;t.clips.push(Clip{id,media:uri,start,source_in:0,duration});}
+ Command::Append{track,uri}=>{let duration=limit_for(p,media,&uri)?;let id=next_id(p)?;let t=p.tracks.get_mut(track).ok_or("track not found")?;let start=end(t)?;t.clips.push(Clip{id,media:uri,start,source_in:0,duration,style:Default::default()});}
  Command::AddTrack{name}=>{let name=name.trim();if name.is_empty()||name.chars().count()>80{return Err("invalid track name");}p.tracks.push(Track{name:name.into(),clips:vec![]});}
  Command::Split{id,at}=>{let n=next_id(p)?;p.split(id,at,n)?;}
  Command::Trim{id,source_in,duration}=>{let (t,i)=locate(p,id)?;let c=&mut p.tracks[t].clips[i];c.source_in=source_in;c.duration=duration;}
  Command::Move{id,track,start}=>{if track>=p.tracks.len(){return Err("track not found");}let(t,i)=locate(p,id)?;let mut c=p.tracks[t].clips.remove(i);c.start=start;p.tracks[track].clips.push(c);}
  Command::Reorder{id,index}=>{let(t,_)=locate(p,id)?;let clips=&mut p.tracks[t].clips;clips.sort_by_key(|c|c.start);if index>=clips.len(){return Err("invalid destination index");}let i=clips.iter().position(|c|c.id==id).ok_or("clip not found")?;let c=clips.remove(i);clips.insert(index,c);let mut start=0u64;for c in clips{c.start=start;start=start.checked_add(c.duration).ok_or("timeline overflow")?;}}
- Command::Merge{left,right}=>{let(t,i)=locate(p,left)?;let(u,j)=locate(p,right)?;if t!=u||i==j{return Err("merge requires distinct clips on same track");}let a=&p.tracks[t].clips[i];let b=&p.tracks[t].clips[j];if a.media!=b.media||a.start.checked_add(a.duration)!=Some(b.start)||a.source_in.checked_add(a.duration)!=Some(b.source_in){return Err("merge requires adjacent contiguous source ranges");}let d=a.duration.checked_add(b.duration).ok_or("merge overflow")?;p.tracks[t].clips[i].duration=d;p.tracks[t].clips.remove(j);}
+ Command::Merge{left,right}=>{let(t,i)=locate(p,left)?;let(u,j)=locate(p,right)?;if t!=u||i==j{return Err("merge requires distinct clips on same track");}let a=&p.tracks[t].clips[i];let b=&p.tracks[t].clips[j];if a.style!=b.style||a.media!=b.media||a.start.checked_add(a.duration)!=Some(b.start)||a.source_in.checked_add(a.duration)!=Some(b.source_in){return Err("merge requires adjacent contiguous source ranges and equal styles");}let d=a.duration.checked_add(b.duration).ok_or("merge overflow")?;p.tracks[t].clips[i].duration=d;p.tracks[t].clips.remove(j);}
+ Command::SetStyle{id,style}=>{style.validate()?;let(t,i)=locate(p,id)?;let clip=&mut p.tracks[t].clips[i];if !media.iter().any(|m|m.uri==clip.media&&m.mime.starts_with("video/")){return Err("transform requires video clip");}clip.style=style;}
  Command::Remove{id}=>{let(t,i)=locate(p,id)?;p.tracks[t].clips.remove(i);}
  _=>return Err("not an editing command"),
  }
@@ -106,6 +108,7 @@ pub fn preview_plan<'a>(p:&'a Project,media:&[Media])->Result<Vec<PreviewSegment
  let mut end=0;let mut result=vec![];
  for c in clips{
   if c.start!=end{return Err("timeline gaps require future compositor");}
+  if c.style!=crate::compositor::Style::default(){return Err("transformed clips require composited playback/export; use frame preview");}
   if !media.iter().any(|m|m.uri==c.media&&m.mime.starts_with("video/")){return Err("audio timeline playback not implemented yet");}
   end=c.start.checked_add(c.duration).ok_or("timeline overflow")?;
   let source_end=c.source_in.checked_add(c.duration).ok_or("source overflow")?;
@@ -119,4 +122,29 @@ pub fn preview_plan<'a>(p:&'a Project,media:&[Media])->Result<Vec<PreviewSegment
  use super::*;
  fn media()->Vec<Media>{vec![Media{uri:"content://v".into(),name:"v".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10000),width:None,height:None,rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}]}
  #[test]fn trimmed_ranges(){let mut p=Project::new("p".into());let m=media();let mut h=TimelineHistory::default();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();h.apply(&mut p,&m,Command::Trim{id:1,source_in:30,duration:60}).unwrap();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();let plan=preview_plan(&p,&m).unwrap();assert_eq!(plan[0].source_in_us,1000000);assert_eq!(plan[0].source_out_us,3000000);assert_eq!(plan[1].start_us,2000000);h.apply(&mut p,&m,Command::Move{id:2,track:0,start:61}).unwrap();assert!(preview_plan(&p,&m).is_err());}
+}
+
+#[derive(Serialize)]
+pub struct LayerPlan<'a>{pub width:u32,pub height:u32,pub frame:u64,pub layers:Vec<Sample<'a>>}
+/// A still-frame plan excludes audio, preserves track order, and refuses unknown media.
+pub fn layer_plan<'a>(p:&'a Project,media:&[Media],frame:u64)->Result<LayerPlan<'a>>{
+ validate(p,media)?;
+ if frame>=duration(p)?{return Err("frame outside timeline");}
+ let layers=crate::compositor::active_layers(p,frame)?.into_iter().filter(|s|media.iter().any(|m|m.uri==s.uri&&m.mime.starts_with("video/"))).collect();
+ Ok(LayerPlan{width:p.width,height:p.height,frame,layers})
+}
+#[cfg(test)]mod style_tests{
+ use super::*;
+ #[test]fn styles_persist_split_undo_and_guard_legacy_export(){
+  let mut p=Project::new("style".into());let m=vec![Media{uri:"content://v".into(),name:"v".into(),mime:"video/mp4".into(),size_bytes:None,duration_ms:Some(10000),width:None,height:None,rotation:None,fps:None,video_codec:None,audio_codec:None,sample_rate:None,channels:None}];
+  let mut h=TimelineHistory::default();h.apply(&mut p,&m,Command::Append{track:0,uri:m[0].uri.clone()}).unwrap();
+  let style=crate::compositor::Style{x:0.8,opacity:0.5,..Default::default()};
+  h.apply(&mut p,&m,Command::SetStyle{id:1,style}).unwrap();
+  assert!(preview_plan(&p,&m).is_err());assert_eq!(layer_plan(&p,&m,5).unwrap().layers[0].style,style);
+  h.apply(&mut p,&m,Command::Split{id:1,at:100}).unwrap();assert_eq!(p.tracks[0].clips[1].style,style);
+  h.apply(&mut p,&m,Command::Undo).unwrap();h.apply(&mut p,&m,Command::Undo).unwrap();assert!(preview_plan(&p,&m).is_ok());
+  h.apply(&mut p,&m,Command::Redo).unwrap();assert_eq!(p.tracks[0].clips[0].style,style);
+  let mut raw=serde_json::to_value(&p).unwrap();raw["tracks"][0]["clips"][0].as_object_mut().unwrap().remove("style");
+  let old:Project=serde_json::from_value(raw).unwrap();assert_eq!(old.tracks[0].clips[0].style,Default::default());
+ }
 }

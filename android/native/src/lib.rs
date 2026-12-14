@@ -131,3 +131,32 @@ pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeTimeline(mut env
 mod compositor;
 #[no_mangle]
 pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeCompositorSmoke(env:JNIEnv,_class:JClass)->jstring{let result=std::panic::catch_unwind(gpu::compositor_smoke);let v=match result{Ok(Ok(v))=>v,Ok(Err(e))=>serde_json::json!({"error":e}),Err(_)=>serde_json::json!({"error":"Compositor rendering panicked"})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())}
+
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_MainActivity_nativeLayerPlan(mut env:JNIEnv,_class:JClass,path:JString,id:i64,frame:i64)->jstring{
+ let run=(||->Result<serde_json::Value,Box<dyn std::error::Error>>{
+  let _guard=CATALOG_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+  let path=String::from(env.get_string(&path)?);let id=u64::try_from(id)?;let frame=u64::try_from(frame)?;
+  let c=veyra_core::projects::Catalog::load(std::path::Path::new(&path))?;
+  let e=c.entries.iter().find(|e|e.id==id&&!e.deleted).ok_or("active project not found")?;
+  Ok(serde_json::to_value(veyra_core::timeline::layer_plan(&e.project,&e.media,frame)?)?)
+ })();
+ let v=match run{Ok(v)=>v,Err(e)=>serde_json::json!({"error":e.to_string()})};env.new_string(v.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_studio_veyra_app_LayerPreview_nativeComposite(mut env:JNIEnv,_this:jni::objects::JObject,w:i32,h:i32,description:JString,pixels:jni::objects::JIntArray)->jintArray{
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<Vec<i32>,String>{
+  if !(1..=960).contains(&w)||!(1..=960).contains(&h){return Err("invalid canvas".into());}
+  let raw=String::from(env.get_string(&description).map_err(|e|e.to_string())?);
+  if raw.len()>16384{return Err("layer description too large".into());}
+  let layers:Vec<compositor::PixelLayer>=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+  let n=env.get_array_length(&pixels).map_err(|e|e.to_string())?;
+  if !(0..=8*640*640).contains(&n){return Err("pixel payload too large".into());}
+  let mut values=vec![0;n as usize];env.get_int_array_region(&pixels,0,&mut values).map_err(|e|e.to_string())?;
+  gpu::composite_pixels([w as u32,h as u32],&layers,&values)
+ }));
+ match result{
+  Ok(Ok(p))=>match env.new_int_array(p.len() as i32){Ok(a)=>{if env.set_int_array_region(&a,0,&p).is_ok(){a.into_raw()}else{std::ptr::null_mut()}},Err(_)=>std::ptr::null_mut()},
+  error=>{let message=match error{Ok(Err(e))=>e,_=>"GPU compositor panicked".into()};let _=env.throw_new("java/lang/IllegalStateException",message);std::ptr::null_mut()}
+ }
+}

@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
  private static final java.util.concurrent.atomic.AtomicBoolean GPU_BUSY=new java.util.concurrent.atomic.AtomicBoolean(false);
  private static native String nativeProjects(String path,String request);
  private static native String nativeTimeline(String path,long id,String request);
+ private static native String nativeLayerPlan(String path,long id,long frame);
  private static native String nativeMedia(String path,long id,String mode,String input);
  private static final int MEDIA_PICK=4201;
  private static final int VIDEO_EXPORT_PICK=4307;
@@ -523,6 +524,44 @@ public final class MainActivity extends Activity {
   });
  }
 
+
+ private void transformDialog(JSONObject clip){
+  JSONObject style=clip.optJSONObject("style");
+  final String[] keys={"x","y","scale_x","scale_y","rotation_deg","opacity"};
+  final String[] captions={"Center X (0–1)","Center Y (0–1)","Scale X (1 = fit)","Scale Y (1 = fit)","Clockwise rotation (degrees)","Opacity (0–1)"};
+  final double[] defaults={0.5,0.5,1,1,0,1};
+  LinearLayout form=column();EditText[] fields=new EditText[keys.length];
+  for(int i=0;i<keys.length;i++){form.addView(label(captions[i],14,colors[2]));fields[i]=new EditText(this);fields[i].setSingleLine(true);fields[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);fields[i].setText(Double.toString(style==null?defaults[i]:style.optDouble(keys[i],defaults[i])));form.addView(fields[i]);}
+  Spinner blend=new Spinner(this);blend.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Normal","Add"}));blend.setSelection(style!=null&&"add".equals(style.optString("blend"))?1:0);form.addView(blend);
+  ScrollView scroll=new ScrollView(this);scroll.addView(form);
+  android.app.AlertDialog d=new android.app.AlertDialog.Builder(this).setTitle("Layer transform").setView(scroll).setNegativeButton("Cancel",null).setNeutralButton("Reset",(x,w)->editTimeline(command("set_style","id",clip.optLong("id"),"style",commandStyle(defaults,"normal")))).setPositiveButton("Apply",null).create();
+  d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{double[] vals=new double[keys.length];for(int i=0;i<vals.length;i++){vals[i]=Double.parseDouble(fields[i].getText().toString());if(!Double.isFinite(vals[i]))throw new NumberFormatException();}
+   if(Math.abs(vals[0])>8||Math.abs(vals[1])>8||vals[2]<0.001||vals[2]>16||vals[3]<0.001||vals[3]>16||Math.abs(vals[4])>36000||vals[5]<0||vals[5]>1)throw new NumberFormatException();
+   JSONObject cmd=command("set_style","id",clip.optLong("id"),"style",commandStyle(vals,blend.getSelectedItemPosition()==1?"add":"normal"));stopPlayback();if(timelineCall(cmd)!=null){d.dismiss();render();}
+  }catch(NumberFormatException e){Toast.makeText(this,"Invalid transform values",Toast.LENGTH_SHORT).show();}}));d.show();
+ }
+ private JSONObject commandStyle(double[] v,String blend){
+  JSONObject s=new JSONObject();try{s.put("x",v[0]);s.put("y",v[1]);s.put("scale_x",v[2]);s.put("scale_y",v[3]);s.put("rotation_deg",v[4]);s.put("opacity",v[5]);s.put("blend",blend);}catch(org.json.JSONException e){throw new IllegalArgumentException(e);}return s;
+ }
+ private void previewComposite(long frame){
+  if(exporter!=null||exportCopying)return;
+  final JSONObject plan;try{plan=new JSONObject(nativeLayerPlan(new java.io.File(getFilesDir(),"projects.json").getAbsolutePath(),selectedProject,frame));if(plan.has("error"))throw new IllegalArgumentException(plan.getString("error"));}catch(Exception e){Toast.makeText(this,String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();return;}
+  stopPlayback();if(decodeCancel!=null)decodeCancel.set(true);final long token=++previewRequest;
+  final java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean(false);decodeCancel=cancel;
+  android.app.AlertDialog progress=new android.app.AlertDialog.Builder(this).setTitle("Rendering composition frame "+frame).setMessage("Decoding bounded preview frames and compositing on Vulkan…").setNegativeButton("Cancel",(d,w)->cancel.set(true)).create();
+  progress.setOnCancelListener(d->cancel.set(true));progress.show();
+  DECODE_EXEC.execute(()->{android.graphics.Bitmap image=null;String error=null;
+   try{if(!cancel.get())image=LayerPreview.render(getApplicationContext(),plan,cancel);}
+   catch(java.util.concurrent.CancellationException ignored){}catch(Exception|LinkageError e){error=String.valueOf(e.getMessage());}
+   final android.graphics.Bitmap result=image;final String failure=error;
+   runOnUiThread(()->{if(isDestroyed()||isFinishing()||token!=previewRequest||cancel.get()){if(result!=null)result.recycle();if(!isDestroyed()&&!isFinishing())progress.dismiss();return;}progress.dismiss();
+    if(result==null){new android.app.AlertDialog.Builder(this).setTitle("Composition preview failed").setMessage(failure==null?"No frame":failure).setPositiveButton("OK",null).show();return;}
+    LinearLayout layout=column();layout.addView(label("Approximate still preview · video layers only · "+plan.optJSONArray("layers").length()+" layers",13,colors[3]));ImageView view=new ImageView(this);view.setImageBitmap(result);view.setAdjustViewBounds(true);view.setScaleType(ImageView.ScaleType.FIT_CENTER);layout.addView(view,new LinearLayout.LayoutParams(-1,dp(360)));
+    android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Composition · frame "+frame).setView(layout).setPositiveButton("Close",null).create();dialog.setOnDismissListener(d->{view.setImageDrawable(null);result.recycle();});dialog.show();
+   });
+  });
+ }
+
  private void timelinePanel(){
   JSONObject data=timelineCall(command("list"));if(data==null)return;JSONObject project=data.optJSONObject("project");if(project==null)return;
   org.json.JSONArray tracks=project.optJSONArray("tracks");if(tracks==null)return;
@@ -535,6 +574,7 @@ public final class MainActivity extends Activity {
   org.json.JSONArray plan=data.optJSONArray("preview_plan");
   if(plan!=null&&plan.length()>0){tools.addView(action("Play timeline",true,()->startTimeline(plan,0,true)));tools.addView(action("Export MP4",true,()->exportOptions(plan,project)));}
   else body.addView(label("Timeline playback: "+data.optString("preview_error","unavailable"),13,colors[3]));
+  if(data.optLong("duration_frames")>0)tools.addView(action("Composite frame",true,()->timelineNumbers("Preview composition frame",new String[]{"Frame (0–"+(data.optLong("duration_frames")-1)+")"},new long[]{0},v->previewComposite(v[0]))));
   if(pendingExport!=null&&!exportCopying)tools.addView(action("Save last export",false,this::pickExportDestination));
   for(int ti=0;ti<tracks.length();ti++){
    JSONObject track=tracks.optJSONObject(ti);if(track==null)continue;final int trackIndex=ti;
@@ -554,7 +594,7 @@ public final class MainActivity extends Activity {
  }
  private void clipMenu(JSONObject c,int track,int index,org.json.JSONArray clips,int trackCount){
   long id=c.optLong("id"),start=c.optLong("start"),len=c.optLong("duration");
-  String[] options={"Trim source range","Split at timeline frame","Move to track / frame","Reorder on track (compact)","Merge with next","Remove clip"};
+  String[] options={"Trim source range","Split at timeline frame","Move to track / frame","Reorder on track (compact)","Merge with next","Remove clip","Transform / opacity"};
   new android.app.AlertDialog.Builder(this).setTitle("Clip #"+id).setItems(options,(d,i)->{
    switch(i){
     case 0:timelineNumbers("Trim",new String[]{"Source in (frames)","Duration (frames)"},new long[]{c.optLong("source_in"),len},v->editTimeline(command("trim","id",id,"source_in",v[0],"duration",v[1])));break;
@@ -563,6 +603,7 @@ public final class MainActivity extends Activity {
     case 3:timelineNumbers("Reorder",new String[]{"Clip position (1–"+clips.length()+")"},new long[]{index+1},v->{if(v[0]<1||v[0]>clips.length()){Toast.makeText(this,"Invalid position",Toast.LENGTH_SHORT).show();return;}editTimeline(command("reorder","id",id,"index",v[0]-1));});break;
     case 4:JSONObject next=clips.optJSONObject(index+1);if(next!=null)editTimeline(command("merge","left",id,"right",next.optLong("id")));else Toast.makeText(this,"No next clip",Toast.LENGTH_SHORT).show();break;
     case 5:new android.app.AlertDialog.Builder(this).setTitle("Remove clip?").setMessage("Original media remains unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(x,w)->editTimeline(command("remove","id",id))).show();break;
+    case 6:transformDialog(c);break;
    }
   }).show();
  }
