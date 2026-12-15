@@ -199,3 +199,6 @@ Add isolated Rust state machine, checked generation invalidation, rational audio
 
 ### Slice 2 preparatory measurement — composition export telemetry
 Add aggregate monotonic timing for decode/schedule, GPU render/readback/color conversion, encoder input/drain, finalization and total throughput. Display and copy report on successful render before SAF save. Measurements are CPU wall-clock stage timings, not isolated GPU timestamps; encoder output overlaps input and setup/cleanup are not completely attributed. Existing rendering pipeline unchanged. Internal CI pending; no device release for this instrumentation alone.
+
+### Build 63 audio export regression
+User reports regular MP4 export without audible audio. Inspect Media3 adapter: audio requested via removeAudio=false, AAC MIME and force-audio-track; root cause not established. Add off-main-thread output sample validation, reject audio-requested MP4 with no audio samples, preserve cancellation identity. Presence of audio samples does not establish audible PCM or prove the reported bug fixed. Next inspect decoded audio signal/source mapping and report Media3 export diagnostics; device retest required. Internal CI only.
