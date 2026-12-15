@@ -196,3 +196,6 @@ Rust CI #61 and Android #62 passed after review fixes. Targeted source compariso
 
 ### 1B.1A — Shared transport model
 Add isolated Rust state machine, checked generation invalidation, rational audio hardware anchor mapping using negotiated sample rate, monotonic fallback, pause/seek/prime/ready/end/error transitions and coherent snapshots. Initial publication uses RwLock for non-RT readers/writers; atomic publication and AAudio integration remain pending. Legacy Android playback unchanged. Host tests for timing, stale generations and route loss. Baseline device acceptance still pending; internal CI only.
+
+### Slice 2 preparatory measurement — composition export telemetry
+Add aggregate monotonic timing for decode/schedule, GPU render/readback/color conversion, encoder input/drain, finalization and total throughput. Display and copy report on successful render before SAF save. Measurements are CPU wall-clock stage timings, not isolated GPU timestamps; encoder output overlaps input and setup/cleanup are not completely attributed. Existing rendering pipeline unchanged. Internal CI pending; no device release for this instrumentation alone.

@@ -89,20 +89,33 @@ class ExportController(private val activity:Activity,private val decoderWorker:E
         val token=AtomicBoolean(false);composite=token
         preparing("Rendering composition","Preparing silent MP4… Keep Veyra open.")
         decoderWorker.execute{
-            var file:File?=null;var error:String?=null;var last=-1
+            var file:File?=null;var metrics:CompositeExport.Metrics?=null;var error:String?=null;var last=-1
             try{
-                if(!token.get())file=CompositeExport.render(activity.applicationContext,plan,token){percent->
-                    if(percent!=last){last=percent;activity.runOnUiThread{if(composite===token)dialog?.setMessage("Rendering composition · $percent%")}}
+                if(!token.get()){
+                    val rendered=CompositeExport.render(activity.applicationContext,plan,token){percent->
+                        if(percent!=last){last=percent;activity.runOnUiThread{if(composite===token)dialog?.setMessage("Rendering composition · $percent%")}}
+                    }
+                    file=rendered.file;metrics=rendered.metrics
                 }
             }catch(_:CancellationException){}
              catch(e:Exception){error=e.message?:e.javaClass.simpleName}
              catch(e:LinkageError){error=e.message?:e.javaClass.simpleName}
-            val result=file;val reason=error
+            val result=file;val reason=error;val report=metrics?.report()
             activity.runOnUiThread{
                 if(composite!==token||!alive()){result?.delete();return@runOnUiThread}
                 composite=null;dismiss()
                 if(token.get()){result?.delete();return@runOnUiThread}
-                if(result!=null){pending=result;pick()}else failure("Composition export failed",reason?:"No output")
+                if(result!=null){
+                    pending=result
+                    AlertDialog.Builder(activity).setTitle("Composition rendered")
+                        .setMessage(report?:"Export complete")
+                        .setNeutralButton("Copy report"){_,_->
+                            val clipboard=activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Veyra export metrics",report?:""))
+                            pick()
+                        }.setPositiveButton("Save MP4"){_,_->pick()}
+                        .setOnCancelListener{refresh.run()}.show()
+                }else failure("Composition export failed",reason?:"No output")
             }
         }
     }

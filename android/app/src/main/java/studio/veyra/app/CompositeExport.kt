@@ -16,8 +16,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 object CompositeExport {
     private external fun nativeRender(cw:Int,ch:Int,w:Int,h:Int,description:String,planes:Array<ByteArray>):ByteArray?
     private external fun nativeClose()
+    data class Metrics(val frames:Long,val elapsedNs:Long,val scheduleNs:Long,val renderNs:Long,val encoderNs:Long,val finalizeNs:Long){
+        fun report():String {
+            val sec=elapsedNs/1e9
+            fun ms(ns:Long)=String.format(java.util.Locale.ROOT,"%.2f",ns/1e6/frames.coerceAtLeast(1))
+            return String.format(java.util.Locale.ROOT,"Frames: %d · %.1f s · %.2f fps",frames,sec,frames/sec.coerceAtLeast(0.000001))+
+                "\nDecode/schedule: "+ms(scheduleNs)+" ms/frame"+
+                "\nGPU render/readback/conversion: "+ms(renderNs)+" ms/frame"+
+                "\nEncoder input/drain: "+ms(encoderNs)+" ms/frame"+
+                "\nFinalize: "+String.format(java.util.Locale.ROOT,"%.2f s",finalizeNs/1e9)
+        }
+    }
+    data class Result(val file:File,val metrics:Metrics)
     @JvmStatic @Throws(Exception::class)
-    fun render(context:Context,plan:JSONObject,cancel:AtomicBoolean,progress:java.util.function.IntConsumer):File {
+    fun render(context:Context,plan:JSONObject,cancel:AtomicBoolean,progress:java.util.function.IntConsumer):Result {
+        val startNs=System.nanoTime()
         val composition=plan.getJSONObject("composition")
         val w=plan.getInt("output_width");val h=plan.getInt("output_height")
         val count=plan.getLong("frame_count");val duration=plan.getLong("duration_us")
@@ -89,10 +102,19 @@ object CompositeExport {
                 }
                 throw IOException("Encoder input timed out")
             }
+            var renderNs=0L;var encoderNs=0L;var scheduleNs=0L
+            var lastFrameEnd=System.nanoTime()
             CompositePlayback.frames(context,composition,0,cancel,{checkCancel()}){frame->
+                val renderStart=System.nanoTime()
+                scheduleNs+=renderStart-lastFrameEnd
                 val pixels=nativeRender(frame.width,frame.height,w,h,frame.description,frame.planes)?:throw IOException("GPU export frame missing")
-                queue(pixels,frame.pts);submitted++;progress.accept((submitted*95/count).toInt().coerceIn(0,95));true
+                val encodeStart=System.nanoTime();renderNs+=encodeStart-renderStart
+                queue(pixels,frame.pts);encoderNs+=System.nanoTime()-encodeStart
+                submitted++;progress.accept((submitted*95/count).toInt().coerceIn(0,95))
+                lastFrameEnd=System.nanoTime();true
             }
+            val finalizeStart=System.nanoTime()
+            scheduleNs+=finalizeStart-lastFrameEnd
             check(submitted==count){"Incomplete frame schedule"}
             queue(null,duration)
             val deadline=System.nanoTime()+15_000_000_000L
@@ -102,7 +124,9 @@ object CompositeExport {
             checkCancel()
             val probe=MediaExtractor()
             try{probe.setDataSource(file.absolutePath);check(probe.trackCount==1&&probe.getTrackFormat(0).getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true&&file.length()>0){"Invalid staged MP4"}}finally{probe.release()}
-            progress.accept(100);success=true;return file
+            val endNs=System.nanoTime()
+            val metrics=Metrics(submitted,endNs-startNs,scheduleNs,renderNs,encoderNs,endNs-finalizeStart)
+            progress.accept(100);success=true;return Result(file,metrics)
         }finally{
             try{if(started)codec?.stop()}catch(_:Exception){}
             try{codec?.release()}catch(_:Exception){}
